@@ -173,8 +173,6 @@ pub enum Step {
     TestList,
 }
 
-/// How much to optimize. Each names a preset of the backend's `Config`.
-#[derive(Clone, Copy)]
 /// The platform that the program runs on, which may differ from the compiler's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -183,6 +181,8 @@ pub enum Target {
     Win64NoCrt,
 }
 
+/// How much to optimize. Each names a preset of the backend's `Config`.
+#[derive(Clone, Copy)]
 pub enum Level {
     Dev,
     O3,

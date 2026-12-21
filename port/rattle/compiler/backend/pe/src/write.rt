@@ -28,6 +28,7 @@ pub struct Image {
     pub directories: [(u32, u32); 16],
 }
 
+#[derive(Clone, Copy)]
 struct Header {
     name: [u8; 8],
     virtual_size: u64,

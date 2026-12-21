@@ -405,6 +405,7 @@ impl Rvas {
 }
 
 /// Finds the RVA of each symbol that an item refers to.
+#[derive(Drop)]
 struct Resolver<'a> {
     places: &'a HashMap<u128, Place>,
     rvas: &'a Rvas,

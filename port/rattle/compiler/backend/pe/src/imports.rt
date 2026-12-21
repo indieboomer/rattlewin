@@ -42,6 +42,7 @@ pub fn allowed_index(symbol: Symbol) -> Option<usize> {
 }
 
 /// Where each part of the import tables lies, from the start of the tables.
+#[derive(Drop)]
 pub struct Tables {
     pub bytes: Vec<u8>,
     /// The offset of each used function's slot, by its index in `ALLOWED`.
