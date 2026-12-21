@@ -502,9 +502,9 @@ impl<'a> Arguments<'a> {
         if self.target == Target::Linux {
             return Ok(());
         }
-        if !matches!(self.step, Step::Build) {
+        if !matches!(self.step, Step::Build | Step::Object) {
             return Err(String::from(
-                "error: only `build` takes `--target x86_64-windows-nocrt` for now",
+                "error: only `build` and `object` take `--target x86_64-windows-nocrt` for now",
             ));
         }
         if !matches!(self.level, Some(Level::Baseline)) {

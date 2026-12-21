@@ -86,7 +86,9 @@ Not compiled yet, since there is no Rattle compiler until the bootstrap finishes
 
 Red-zone audit (§5). Below-RSP accesses in the backend are `baseline/src/prologue.rt::open_frame`, `optimizing/lowering/src/shared/wrapper.rt`, `abi/ffi/adapters/src/code.rt`, and in the runtime `futex`, `report`, `thread::spawn` and `vdso`. The Win64 runtime includes none of the runtime ones, and Win64 refuses the optimizing generator and FFI. **`open_frame`: drafted.** `build::Config::with_win64_frames()` (set by `cli/rattle/src/config.rt` for the Win64 target, and kept when `give_up`/`leave_library` change preset) → `Policy.win64_frames` in `objects::compile` → `Emitter` → `codegen::Scratch::use_win64_frames` → `x64_backend::Scratch` → `Codegen.win64_frames` (the only `Codegen::new` site, `function.rt`) → `open_frame` emits `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`. That leaves RBP and the saved RBP where the Linux form does (the assembler has no `push`). It's a fixed byte pattern, so the PE linker can later recognize it to write `UNWIND_INFO` (ALLOC_SMALL 8, SAVE_NONVOL rbp, SET_FPREG rbp).
 
-Open: the library crates (`core` …) are prebuilt by Bazel for Linux, so any of their code a Win64 program reaches still has Linux frames. Win64 needs its own `core` objects (`object --target`), or the link must refuse Linux-built objects.
+That route covers `objects::compile`. **Crates that `build`/`object` compile in-process take another route**: `driver::back::code` and `back/series.rt::compile_all`, using the driver's pooled `codegen::Scratch`. So `Passes.win64_frames` (set by `Session::set_win64_frames`, from `Crate.win64` in `build/jobs.rt::new_session` and from `--target` in `cli/src/steps.rt::load`) is applied to the scratch right before each `codegen::compile`. A pooled scratch serves crates in turn, so it is reset on every use.
+
+**Library crates.** For a library crate, the `.rto` that `rattle build --baseline` links is its **O3** object (`bazel/rules.bzl`: `ships_optimized`, with the baseline object in `NAME.baseline.rto`), made for Linux by the optimizing generator, whose wrappers write below `rsp`. A Win64 build therefore never reads a built crate's `.rto`. It reads `{stem}.win64.rto` (`build/jobs.rt::read_code`), so a Linux object can't be linked by mistake. `tools/win64_lib.py RATTLE OUT` makes those: it asks `bazel aquery` for each library crate's `object --baseline` action and reruns it with the new compiler, `--target x86_64-windows-nocrt` and output `OUT/NAME.win64.rto`, next to links to Bazel's `.rti`/`.rtc`. `object` now takes `--target` (baseline only).
 
 ## M2: the `write` system call
 
@@ -114,6 +116,6 @@ Unwind (§5): only the start routine and `write` have `.pdata` for now. Rattle's
 ## Next steps
 
 1. Bootstrap finishes → record the Linux control result (`bank`), the `sha256` of `build/rattle`, wall time and peak RSS.
-2. Rebuild the compiler from `/work/dev` (`./bootstrap.sh build/rattle`, ~45 min) and fix compile errors.
+2. Rebuild the compiler from `/work/dev` (`./bootstrap.sh build/rattle`, ~45 min) and fix compile errors. Then `bazel build //library/std` and `tools/win64_lib.py` for the Win64 library set.
 3. Build `tests/win64/*.rt` for Win64, `hello.rt` included; check with `pecheck.py`, disassemble, run on Windows (`run-exits.ps1`, `run-hello.ps1`).
 4. Win64 prologue variant; `.pdata` for Rattle frames, or a documented refusal.
