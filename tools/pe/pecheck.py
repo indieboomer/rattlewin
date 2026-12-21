@@ -112,7 +112,7 @@ class Pe:
             out.append(c)
 
 
-def check(path: str, allow: dict) -> dict:
+def check(path: str, allow: dict, allow_short_tail: bool = False) -> dict:
     data = open(path, "rb").read()
     problems: list[str] = []
     notes: list[str] = []
@@ -126,7 +126,9 @@ def check(path: str, allow: dict) -> dict:
     need(pe.characteristics & 0x0002, "IMAGE_FILE_EXECUTABLE_IMAGE not set")
     need(not pe.characteristics & 0x0001, "IMAGE_FILE_RELOCS_STRIPPED set (breaks ASLR)")
     need(pe.characteristics & 0x2000 == 0, "image is a DLL")
-    need(pe.timestamp == 0, f"TimeDateStamp {pe.timestamp:#x} is not zero")
+    if pe.timestamp != 0:
+        # Determinism is checked by building twice; /Brepro puts a content hash here.
+        notes.append(f"TimeDateStamp {pe.timestamp:#x} is not zero")
     need(pe.symtab == 0 and pe.nsymbols == 0, "COFF symbol table present")
     need(pe.dll_characteristics & 0x0040, "DYNAMIC_BASE not set")
     need(pe.dll_characteristics & 0x0100, "NX_COMPAT not set")
@@ -145,7 +147,12 @@ def check(path: str, allow: dict) -> dict:
         need(s["rva"] == expected_rva, f"{s['name']}: RVA {s['rva']:#x}, want {expected_rva:#x} (gap)")
         expected_rva = s["rva"] + -(-max(s["vsize"], 1) // pe.section_align) * pe.section_align
         need(not (f & 0x20000000 and f & 0x80000000), f"{s['name']}: writable and executable")
-        need(s["rawsize"] % pe.file_align == 0, f"{s['name']}: SizeOfRawData not file-aligned")
+        if s["rawsize"] % pe.file_align != 0:
+            if allow_short_tail and s is pe.sections[-1]:
+                notes.append(f"{s['name']}: short tail, SizeOfRawData {s['rawsize']} is not file-aligned"
+                             " (outside the PE format; Windows 10 loads it)")
+            else:
+                problems.append(f"{s['name']}: SizeOfRawData not file-aligned")
         if s["rawsize"]:
             need(s["rawptr"] % pe.file_align == 0, f"{s['name']}: PointerToRawData not aligned")
             need(s["rawptr"] + s["rawsize"] <= len(data), f"{s['name']}: raw data past end of file")
@@ -297,6 +304,8 @@ def main() -> None:
     ap.add_argument("--allow", action="append", default=[],
                     help="DLL[:func,func] (repeatable); default: any KERNEL32.dll function")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--allow-short-tail", action="store_true",
+                    help="accept a last section whose SizeOfRawData is not file-aligned")
     ap.add_argument("files", nargs="+")
     args = ap.parse_args()
     allow = parse_allow(args.allow)
@@ -304,7 +313,7 @@ def main() -> None:
     reports = []
     for path in args.files:
         try:
-            report = check(path, allow)
+            report = check(path, allow, args.allow_short_tail)
         except (Failure, struct.error, IndexError, UnicodeDecodeError) as e:
             report = {"file": path, "ok": False, "problems": [f"malformed: {e}"]}
         reports.append(report)

@@ -73,6 +73,12 @@ class Image:
     directories: dict[int, tuple[int, int]] = field(default_factory=dict)
     stack_reserve: int = 0x10_0000
     stack_commit: int = 0x1000
+    # One section whose raw data starts at file offset 0 and so contains the headers. Its data
+    # must leave zeros where the headers go.
+    overlap_headers: bool = False
+    # The last section's SizeOfRawData is its real length, and the file ends there. The PE
+    # format asks for a multiple of FileAlignment; Windows 10 loads such an image anyway.
+    exact_tail: bool = False
 
 
 def place(sections: list[Section]) -> int:
@@ -156,6 +162,11 @@ def write(image: Image) -> bytes:
         opt += struct.pack("<II", rva, size)
     assert len(opt) == OPTIONAL_BYTES
     out += opt
+    def raw_size(s: Section) -> int:
+        if image.exact_tail and s is sections[-1]:
+            return len(s.data)
+        return align_up(len(s.data), FILE_ALIGN)
+
     for s in sections:
         name = s.name.encode("ascii")
         assert len(name) <= 8
@@ -164,7 +175,7 @@ def write(image: Image) -> bytes:
             name,
             s.virtual_size,
             s.rva,
-            align_up(len(s.data), FILE_ALIGN),
+            raw_size(s),
             s.file_offset,
             0,
             0,
@@ -173,14 +184,26 @@ def write(image: Image) -> bytes:
             s.flags,
         )
     assert len(out) <= size_of_headers
+    if image.overlap_headers:
+        (only,) = sections
+        assert only.file_offset == 0
+        assert not any(only.data[: len(out)]), "section data overlaps the headers"
+        body = bytearray(only.data)
+        body[: len(out)] = out
+        body += bytes(align_up(len(body), FILE_ALIGN) - len(body))
+        return bytes(body)
     out += bytes(size_of_headers - len(out))
     for s in sections:
         if not s.data:
             continue
         assert len(out) == s.file_offset
         out += s.data
-        out += bytes(align_up(len(s.data), FILE_ALIGN) - len(s.data))
+        out += bytes(raw_size(s) - len(s.data))
     return bytes(out)
+
+
+def _headers_size_exact(sections: list[Section]) -> int:
+    return DOS_BYTES + 4 + 20 + OPTIONAL_BYTES + SECTION_HEADER_BYTES * len(sections)
 
 
 def _headers_size(sections: list[Section]) -> int:

@@ -1,0 +1,13 @@
+benchmark,implementation,toolchain,variant,bytes,sections,unwind_functions,pecheck,windows_run,sha256_prefix,note
+B01,C,clang18-lld18,merged,1024,1,1,ok,pass,5092e903055353a8,"-Oz; /merge:.rdata=.text /merge:.pdata=.text; -fasynchronous-unwind-tables"
+B01,C,clang18-lld18,plain,2560,3,1,ok,not-run,5b1ffbb2d409dcb5,
+B01,C,msvc19.51-link14.51,merged-noinfo,1536,2,1,ok,pass,e9e5204867f1799b,"/O1; LINK refuses /merge:.idata (LNK1272)"
+B01,C,msvc19.51-link14.51,plain,2560,3,1,ok,not-run,3ca326c9c1031918,
+B02,C,clang18-lld18,merged,1024,1,2,ok,pass,487ab01e4321633d,"stdout bytes checked with redirection"
+B02,C,clang18-lld18,plain,2560,3,2,ok,not-run,23f57ca37fa5011a,
+B02,C,msvc19.51-link14.51,merged-noinfo,1536,2,2,ok,pass,1c23a2efbe611355,"stdout bytes checked with redirection"
+B02,C,msvc19.51-link14.51,plain,3072,3,2,ok,not-run,74c91b48a9273b59,
+B01,reference,m0-handwritten,merged,1024,1,1,ok,pass,,"not Rattle: M0 loader test"
+B01,reference,m0-handwritten,short-tail,648,1,1,deviates,pass,,"not Rattle: last SizeOfRawData unaligned"
+B01,Rattle,,baseline,,,,,,,pending M1
+B02,Rattle,,baseline,,,,,,,pending M2

@@ -1,0 +1,38 @@
+# Size report
+
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far, and there are no Rattle results yet.**
+
+## C_min so far
+
+| ID | Budget | C_min | Toolchain and variant | MSVC best |
+| --- | ---: | ---: | --- | ---: |
+| B01 Return 42 | 4096 | **1024** | Clang 18 `-Oz` + lld-link 18, `/merge:.rdata=.text /merge:.pdata=.text` | 1536 |
+| B02 Hello World | 6144 | **1024** | same | 1536 |
+| B03–B05 | | — | not built yet | |
+
+All C builds count (`bench/size/sizes.csv`). Each:
+
+- has no CRT: `/nodefaultlib`, its own `start`, imports only from KERNEL32 (checked by `tools/pe/pecheck.py`);
+- has `.pdata` for every non-leaf function (Clang needs `-fasynchronous-unwind-tables`; without it, `-ffreestanding` builds have **no** unwind data, which would not be an equivalent comparison);
+- has ASLR + NX, and no section that is both writable and executable;
+- rebuilds byte-identically (`/Brepro`; checked by building twice);
+- runs on Windows 10 x64 with exit codes 0/42/255, and B02 writes exactly `Rattle Win64\r\n` to a redirected stdout (`tests/win64/run-hello.ps1`).
+
+Build: `bench\size\build-c-msvc.cmd` (Windows, VS 18 / MSVC 19.51) and `bench/size/build-c-clang.sh` (build container, `SRC_DIR=/host/bench/size`).
+
+## Why B01/B02 are hard
+
+With `SectionAlignment = 4096` and `FileAlignment = 512`, a spec-conforming image with code is at least **1024 B**: a 512 B header block plus one 512 B section block. Clang/LLD already reaches it, so a spec-conforming Rattle image can only **tie** B01 and B02. A strict win needs a layout outside the letter of the PE format. Tested on Windows 10 x64 (`tools/pe/m0.py`):
+
+| Layout | Bytes | Windows 10 |
+| --- | ---: | --- |
+| Section raw data at file offset 0, overlapping the headers | 512 | Loads, but the section reads as empty (`PointerToRawData = 0` means "none"), so it crashes |
+| Same with `PointerToRawData = 1` | 512 | Refused: "not a valid application" |
+| Last section's `SizeOfRawData` = its real length, file ends there | **648** | **Runs correctly.** `llvm-readobj`/`llvm-objdump` read it |
+| Last section declared 512 B, file shorter | 648 | Refused |
+
+The short-tail layout keeps NX, ASLR, unwind data and imports. It breaks only the rule that `SizeOfRawData` is a multiple of `FileAlignment`. `pecheck.py` reports that as a problem unless `--allow-short-tail` is given. **Whether a short-tail Rattle image counts as a win is a decision for the project owner. Until then it is reported separately and doesn't count.**
+
+## Rattle results
+
+Pending: M1 (B01) and M2 (B02).

@@ -35,7 +35,8 @@ def unwind_alloc_small(prolog_size: int, frame: int) -> bytes:
 
 
 def build(code_template, *, merged: bool, reloc_target: bool = False,
-          stack: tuple[int, int] = (0x10_0000, 0x1000)) -> bytes:
+          stack: tuple[int, int] = (0x10_0000, 0x1000), overlap: bool = False,
+          exact_tail: bool = False) -> bytes:
     """`code_template(rvas) -> bytes` gets a dict of RVAs once they are known."""
     text = pe.Section(".text", pe.CODE | pe.EXECUTE | pe.READ, bytearray())
     if merged:
@@ -45,6 +46,10 @@ def build(code_template, *, merged: bool, reloc_target: bool = False,
         rdata = pe.Section(".rdata", pe.INITIALIZED | pe.READ, bytearray())
         sections = [text, rdata]
 
+    if overlap:
+        # The section maps the file from offset 0, so its first bytes are the headers.
+        assert merged
+        text.data += bytes(pe._headers_size_exact([text]))
     b = pe.Builder(sections)
     probe = code_template(None)
     b.add(text, "code", probe, align=16)
@@ -60,6 +65,8 @@ def build(code_template, *, merged: bool, reloc_target: bool = False,
         if not merged:
             sections.append(reloc)
     pe.place(sections)
+    if overlap:
+        text.file_offset = 0
 
     if reloc_target:
         # The block needs only the pointer's RVA, which is now known.
@@ -98,7 +105,8 @@ def build(code_template, *, merged: bool, reloc_target: bool = False,
     if reloc_target:
         dirs[pe.DIR_BASERELOC] = (b.rva("relocs"), len(relocs))
     image = pe.Image(sections, entry_rva=rvas["code"], directories=dirs,
-                     stack_reserve=stack[0], stack_commit=stack[1])
+                     stack_reserve=stack[0], stack_commit=stack[1], overlap_headers=overlap,
+                     exact_tail=exact_tail)
     return pe.write(image)
 
 
@@ -185,6 +193,10 @@ def main() -> None:
         "m0-exit42.exe": build(exit_with(42), merged=False),
         "m0-exit255.exe": build(exit_with(255), merged=False),
         "m0-merged42.exe": build(exit_with(42), merged=True),
+        # Both deviate from the PE format; see WIN64_STATUS.md. Windows refuses the first to run
+        # its code (raw data at offset 0 reads as none) and loads the second.
+        "m0-overlap42.exe": build(exit_with(42), merged=True, overlap=True),
+        "m0-short42.exe": build(exit_with(42), merged=True, exact_tail=True),
         "m0-reloc.exe": build(reloc_probe, merged=False, reloc_target=True),
         # 8 MiB reserved: with the default 4 KiB commit, then with all of it committed.
         "m0-stack-lazy.exe": build(stack_probe("committed"), merged=False, stack=(0x80_0000, 0x1000)),

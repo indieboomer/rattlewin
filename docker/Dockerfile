@@ -5,7 +5,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl git python3 file xxd zip unzip \
-      llvm lld binutils-mingw-w64-x86-64 time \
+      llvm lld clang binutils-mingw-w64-x86-64 time \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /usr/local/bin/bazel \
       https://github.com/bazelbuild/bazelisk/releases/download/v1.25.0/bazelisk-linux-amd64 \

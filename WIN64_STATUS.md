@@ -8,7 +8,7 @@ Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
 | M0 — standalone loader test | **Done, verified on Windows 10 x64** |
 | M1 — real Rattle `main` → PE32+ | **Drafted, not yet compiled** (waiting on the bootstrap) |
 | M2 — stdout, data, pages | Not started |
-| `-Oz`, benchmarks B01–B05 | Not started |
+| `-Oz`, benchmarks B01–B05 | C baselines for B01/B02 measured: C_min = 1024 B each ([bench/size/SIZE_REPORT.md](bench/size/SIZE_REPORT.md)) |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
 
@@ -57,7 +57,7 @@ What M0 established on the real loader:
 
 Spec errata found so far:
 
-- The §7 PowerShell runner reads `$p.ExitCode` after `Start-Process -PassThru` + `WaitForExit(ms)`. That gives an empty exit code unless `$p.Handle` is read right after start. `run-exits.ps1` does this.
+- The §7 PowerShell runner reads `$p.ExitCode` after `Start-Process -PassThru` + `WaitForExit(ms)`, which can give an empty exit code. Reading `$p.Handle` right after start only narrows the race: a fast `exit0.exe` still lost its code. `run-exits.ps1` uses `[Diagnostics.Process]::Start(ProcessStartInfo)`, which owns the handle from creation. The stdout half of the §7 runner already does this.
 
 Size floor note for later (§8): with `FileAlignment = 512` the smallest images are 1024 B (headers + one section) and 1536 B (two sections). A C build with `/MERGE` can also reach 1024 B, so winning B01 strictly needs a trick beyond section merging. That's for the `-Oz` phase.
 
@@ -84,7 +84,9 @@ Not compiled yet, since there is no Rattle compiler until the bootstrap finishes
 | `compiler/cli/src/{arguments,steps}.rt` | `--target x86_64-windows-nocrt`: only `build --unproved --baseline`; refuses `--image`, `--incremental`/`--watch` and `--tests`; stack from 256 KiB to 256 MiB. `link_inputs` keeps the foreign-crossing check and the reachability load, then writes `OUT` and `OUT.map`. |
 | `tests/win64/` | `exit0/42/255.rt`, `compute.rt` (recursion, a 10 KB frame, 10,000-deep calls → 56), `overflow.rt` (→ 0x80000003). |
 
-Red-zone audit (§5). Below-RSP accesses in the backend are `baseline/src/prologue.rt::open_frame`, `optimizing/lowering/src/shared/wrapper.rt`, `abi/ffi/adapters/src/code.rt`, and in the runtime `futex`, `report`, `thread::spawn` and `vdso`. The Win64 runtime includes none of the runtime ones, and Win64 refuses the optimizing generator and FFI. **Still open: `open_frame`.** Plan: carry a flag from `build::Config` → `build/objects` `Emitter` → `x64_backend::Scratch` → `Codegen`, and emit `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`. That leaves the same RBP and saved-RBP slot (the assembler has no `push`). This will be done once the compiler exists.
+Red-zone audit (§5). Below-RSP accesses in the backend are `baseline/src/prologue.rt::open_frame`, `optimizing/lowering/src/shared/wrapper.rt`, `abi/ffi/adapters/src/code.rt`, and in the runtime `futex`, `report`, `thread::spawn` and `vdso`. The Win64 runtime includes none of the runtime ones, and Win64 refuses the optimizing generator and FFI. **`open_frame`: drafted.** `build::Config::with_win64_frames()` (set by `cli/rattle/src/config.rt` for the Win64 target, and kept when `give_up`/`leave_library` change preset) → `Policy.win64_frames` in `objects::compile` → `Emitter` → `codegen::Scratch::use_win64_frames` → `x64_backend::Scratch` → `Codegen.win64_frames` (the only `Codegen::new` site, `function.rt`) → `open_frame` emits `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`. That leaves RBP and the saved RBP where the Linux form does (the assembler has no `push`). It's a fixed byte pattern, so the PE linker can later recognize it to write `UNWIND_INFO` (ALLOC_SMALL 8, SAVE_NONVOL rbp, SET_FPREG rbp).
+
+Open: the library crates (`core` …) are prebuilt by Bazel for Linux, so any of their code a Win64 program reaches still has Linux frames. Win64 needs its own `core` objects (`object --target`), or the link must refuse Linux-built objects.
 
 Unwind (§5): only the start routine has `.pdata` for now. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
 
