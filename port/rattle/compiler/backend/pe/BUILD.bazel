@@ -1,0 +1,17 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# The PE32+ linker for x86_64-windows-nocrt. No theorem covers it.
+rattle_library(
+    name = "pe",
+    proves_on_build = False,
+    const_eval = True,
+    logic = "//compiler:backend_logic",
+    deps = [
+        "//compiler/backend/object",
+        "//compiler/base",
+        "//library/std",
+    ],
+)

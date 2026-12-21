@@ -1,0 +1,229 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes the headers and the sections. The file holds, in order: a DOS header whose only use is
+//! to point to the PE signature, the COFF header, the optional header with 16 data directories,
+//! the section table, and each section's bytes padded to `FILE_ALIGNMENT`.
+
+use crate::format::*;
+use crate::{Rvas, Subsystem};
+
+/// The headers fit in one file block for up to 4 sections, and take the first page in memory.
+const HEADERS_BYTES: u64 = FILE_ALIGNMENT;
+pub const FIRST_SECTION_RVA: u64 = SECTION_ALIGNMENT;
+
+#[derive(Drop)]
+pub struct Image {
+    pub entry: u64,
+    pub subsystem: Subsystem,
+    pub stack_reserve: u64,
+    pub stack_commit: u64,
+    pub text: Vec<u8>,
+    pub rdata: Vec<u8>,
+    pub data: Vec<u8>,
+    /// What `.data` takes in memory, with its zeros. No `.data` if this is 0.
+    pub data_virtual: u64,
+    pub relocations: Vec<u8>,
+    /// Each directory's RVA and size.
+    pub directories: [(u32, u32); 16],
+}
+
+struct Header {
+    name: [u8; 8],
+    virtual_size: u64,
+    rva: u64,
+    raw_size: u64,
+    raw_offset: u64,
+    flags: u32,
+}
+
+/// The `.reloc` blocks for these RVAs of 8-byte fields, which are sorted. Each block covers a
+/// page and has an even number of entries, so that the next one is 4-byte aligned.
+pub fn base_relocations(fields: &[u64]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        let page = fields[index] / SECTION_ALIGNMENT * SECTION_ALIGNMENT;
+        let mut end = index;
+        while end < fields.len() && fields[end] / SECTION_ALIGNMENT * SECTION_ALIGNMENT == page {
+            end += 1;
+        }
+        let count = end - index;
+        let padded = count + count % 2;
+        put_u32(&mut out, page as u32);
+        put_u32(&mut out, (8 + 2 * padded) as u32);
+        for field in &fields[index..end] {
+            put_u16(&mut out, (IMAGE_REL_BASED_DIR64 << 12) | (*field - page) as u16);
+        }
+        if padded > count {
+            put_u16(&mut out, IMAGE_REL_BASED_ABSOLUTE << 12);
+        }
+        index = end;
+    }
+    out
+}
+
+pub fn write(image: &mut Image, rvas: &Rvas) -> Vec<u8> {
+    let mut headers = Vec::new();
+    let mut offset = HEADERS_BYTES;
+    let text_size = image.text.len() as u64;
+    let rdata_size = image.rdata.len() as u64;
+    add(
+        &mut headers,
+        &mut offset,
+        b".text",
+        rvas.text,
+        text_size,
+        text_size,
+        IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
+    );
+    add(
+        &mut headers,
+        &mut offset,
+        b".rdata",
+        rvas.rdata,
+        rdata_size,
+        rdata_size,
+        IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+    );
+    if image.data_virtual > 0 {
+        add(
+            &mut headers,
+            &mut offset,
+            b".data",
+            rvas.data,
+            image.data.len() as u64,
+            image.data_virtual,
+            IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+        );
+    }
+    let relocation_size = image.relocations.len() as u64;
+    if relocation_size > 0 {
+        add(
+            &mut headers,
+            &mut offset,
+            b".reloc",
+            rvas.reloc,
+            relocation_size,
+            relocation_size,
+            IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_DISCARDABLE,
+        );
+        image.directories[IMAGE_DIRECTORY_ENTRY_BASERELOC] =
+            (rvas.reloc as u32, relocation_size as u32);
+    }
+
+    let last = &headers[headers.len() - 1];
+    let size_of_image = last.rva + align_up(last.virtual_size.max(1), SECTION_ALIGNMENT);
+    let mut size_of_code = 0u64;
+    let mut size_of_data = 0u64;
+    for header in &headers {
+        if header.flags & IMAGE_SCN_CNT_CODE != 0 {
+            size_of_code += header.raw_size;
+        } else {
+            size_of_data += header.raw_size;
+        }
+    }
+
+    let mut out = Vec::with_capacity(offset as usize);
+    // The DOS header: "MZ", zeros, and the offset of the PE signature at 0x3c.
+    out.extend_from_slice(b"MZ");
+    out.resize(0x3c, 0);
+    put_u32(&mut out, DOS_HEADER_BYTES as u32);
+    out.extend_from_slice(b"PE\0\0");
+
+    put_u16(&mut out, IMAGE_FILE_MACHINE_AMD64);
+    put_u16(&mut out, headers.len() as u16);
+    put_u32(&mut out, 0); // TimeDateStamp: none, so that builds are reproducible.
+    put_u32(&mut out, 0); // PointerToSymbolTable
+    put_u32(&mut out, 0); // NumberOfSymbols
+    put_u16(&mut out, OPTIONAL_HEADER_BYTES as u16);
+    put_u16(&mut out, IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE);
+
+    put_u16(&mut out, PE32_PLUS_MAGIC);
+    out.push(0); // MajorLinkerVersion
+    out.push(0); // MinorLinkerVersion
+    put_u32(&mut out, size_of_code as u32);
+    put_u32(&mut out, size_of_data as u32);
+    put_u32(&mut out, 0); // SizeOfUninitializedData: the zeros are part of `.data`.
+    put_u32(&mut out, image.entry as u32);
+    put_u32(&mut out, rvas.text as u32); // BaseOfCode
+    put_u64(&mut out, IMAGE_BASE);
+    put_u32(&mut out, SECTION_ALIGNMENT as u32);
+    put_u32(&mut out, FILE_ALIGNMENT as u32);
+    for version in [6u16, 0, 0, 0, 6, 0] {
+        put_u16(&mut out, version); // Operating system, image and subsystem versions
+    }
+    put_u32(&mut out, 0); // Win32VersionValue
+    put_u32(&mut out, size_of_image as u32);
+    put_u32(&mut out, HEADERS_BYTES as u32);
+    put_u32(&mut out, 0); // CheckSum
+    put_u16(&mut out, match image.subsystem {
+        Subsystem::Console => IMAGE_SUBSYSTEM_WINDOWS_CUI,
+        Subsystem::Windows => IMAGE_SUBSYSTEM_WINDOWS_GUI,
+    });
+    put_u16(
+        &mut out,
+        IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA
+            | IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE
+            | IMAGE_DLLCHARACTERISTICS_NX_COMPAT
+            | IMAGE_DLLCHARACTERISTICS_TERMINAL_SERVER_AWARE,
+    );
+    put_u64(&mut out, image.stack_reserve);
+    put_u64(&mut out, image.stack_commit);
+    put_u64(&mut out, 0x10_0000); // SizeOfHeapReserve
+    put_u64(&mut out, 0x1000); // SizeOfHeapCommit
+    put_u32(&mut out, 0); // LoaderFlags
+    put_u32(&mut out, DIRECTORY_COUNT);
+    for &(rva, size) in &image.directories {
+        put_u32(&mut out, rva);
+        put_u32(&mut out, size);
+    }
+
+    for header in &headers {
+        out.extend_from_slice(&header.name);
+        put_u32(&mut out, header.virtual_size as u32);
+        put_u32(&mut out, header.rva as u32);
+        put_u32(&mut out, header.raw_size as u32);
+        put_u32(&mut out, header.raw_offset as u32);
+        put_u32(&mut out, 0); // PointerToRelocations
+        put_u32(&mut out, 0); // PointerToLinenumbers
+        put_u32(&mut out, 0); // NumberOfRelocations and NumberOfLinenumbers
+        put_u32(&mut out, header.flags);
+    }
+    out.resize(HEADERS_BYTES as usize, 0);
+
+    // An absent section has no bytes, so padding it adds none.
+    out.extend_from_slice(&image.text);
+    pad_to(&mut out, FILE_ALIGNMENT);
+    out.extend_from_slice(&image.rdata);
+    pad_to(&mut out, FILE_ALIGNMENT);
+    out.extend_from_slice(&image.data);
+    pad_to(&mut out, FILE_ALIGNMENT);
+    out.extend_from_slice(&image.relocations);
+    pad_to(&mut out, FILE_ALIGNMENT);
+    out
+}
+
+/// Adds a section's header. Its bytes start at `offset` in the file, which moves past them.
+fn add(
+    headers: &mut Vec<Header>,
+    offset: &mut u64,
+    name: &[u8],
+    rva: u64,
+    bytes: u64,
+    size: u64,
+    flags: u32,
+) {
+    let mut padded = [0u8; 8];
+    padded[..name.len()].copy_from_slice(name);
+    let raw_size = align_up(bytes, FILE_ALIGNMENT);
+    headers.push(Header {
+        name: padded,
+        virtual_size: size,
+        rva,
+        raw_size,
+        raw_offset: if raw_size == 0 { 0 } else { *offset },
+        flags,
+    });
+    *offset += raw_size;
+}

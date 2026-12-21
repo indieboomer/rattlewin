@@ -34,7 +34,8 @@ def unwind_alloc_small(prolog_size: int, frame: int) -> bytes:
     return info + bytes(2)  # the code array is padded to an even count
 
 
-def build(code_template, *, merged: bool, reloc_target: bool = False) -> bytes:
+def build(code_template, *, merged: bool, reloc_target: bool = False,
+          stack: tuple[int, int] = (0x10_0000, 0x1000)) -> bytes:
     """`code_template(rvas) -> bytes` gets a dict of RVAs once they are known."""
     text = pe.Section(".text", pe.CODE | pe.EXECUTE | pe.READ, bytearray())
     if merged:
@@ -96,7 +97,8 @@ def build(code_template, *, merged: bool, reloc_target: bool = False) -> bytes:
     }
     if reloc_target:
         dirs[pe.DIR_BASERELOC] = (b.rva("relocs"), len(relocs))
-    image = pe.Image(sections, entry_rva=rvas["code"], directories=dirs)
+    image = pe.Image(sections, entry_rva=rvas["code"], directories=dirs,
+                     stack_reserve=stack[0], stack_commit=stack[1])
     return pe.write(image)
 
 
@@ -144,6 +146,37 @@ def reloc_probe(rvas):
     return code
 
 
+def stack_probe(kind: str):
+    """Exits with a measurement of the main thread's stack, read from the TEB.
+
+    committed: (StackBase - StackLimit) / 64 KiB, after writing to the lowest committed byte.
+    guard:     (StackLimit - DeallocationStack) / 4 KiB, the pages below the committed ones.
+    """
+    def template(rvas):
+        code = (
+            b"\x48\x83\xec\x28"  # sub rsp, 40
+            + b"\x65\x48\x8b\x04\x25\x10\x00\x00\x00"  # mov rax, gs:[0x10] StackLimit
+            + b"\x65\x48\x8b\x0c\x25\x08\x00\x00\x00"  # mov rcx, gs:[0x08] StackBase
+            + b"\x65\x48\x8b\x14\x25\x78\x14\x00\x00"  # mov rdx, gs:[0x1478] DeallocationStack
+        )
+        if kind == "committed":
+            code += (
+                b"\xc6\x00\x01"  # mov byte [rax], 1
+                + b"\x48\x29\xc1"  # sub rcx, rax
+                + b"\x48\xc1\xe9\x10"  # shr rcx, 16
+            )
+        else:
+            code += (
+                b"\x48\x89\xc1"  # mov rcx, rax
+                + b"\x48\x29\xd1"  # sub rcx, rdx
+                + b"\x48\xc1\xe9\x0c"  # shr rcx, 12
+            )
+        end = len(code) + 6
+        return code + b"\xff\x15" + rip(rvas, end, "slot") + b"\xcc"
+
+    return template
+
+
 def main() -> None:
     out = sys.argv[1] if len(sys.argv) > 1 else "build/m0"
     os.makedirs(out, exist_ok=True)
@@ -153,6 +186,11 @@ def main() -> None:
         "m0-exit255.exe": build(exit_with(255), merged=False),
         "m0-merged42.exe": build(exit_with(42), merged=True),
         "m0-reloc.exe": build(reloc_probe, merged=False, reloc_target=True),
+        # 8 MiB reserved: with the default 4 KiB commit, then with all of it committed.
+        "m0-stack-lazy.exe": build(stack_probe("committed"), merged=False, stack=(0x80_0000, 0x1000)),
+        "m0-stack-full.exe": build(stack_probe("committed"), merged=False, stack=(0x80_0000, 0x80_0000)),
+        "m0-guard-lazy.exe": build(stack_probe("guard"), merged=False, stack=(0x80_0000, 0x1000)),
+        "m0-guard-full.exe": build(stack_probe("guard"), merged=False, stack=(0x80_0000, 0x80_0000)),
     }
     for name, data in images.items():
         with open(os.path.join(out, name), "wb") as f:

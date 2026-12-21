@@ -1,0 +1,11 @@
+// Win64 M1: running out of stack ends the process through `Runtime::Overflow`, with
+// STATUS_BREAKPOINT (0x80000003), and never touches memory below the stack.
+
+fn depth(n: u64) -> u64 {
+    if n == 0 { 0 } else { 1 + depth(n - 1) }
+}
+
+fn main() -> u8 {
+    // Far more frames than 8 MiB holds.
+    (depth(1_000_000_000) % 256) as u8
+}

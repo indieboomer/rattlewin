@@ -1,0 +1,171 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The system functions that a program may import, and the tables that name them for the loader.
+//!
+//! An import's slot in the IAT is the static `Symbol::Static(foreign_id(name))`, which holds the
+//! function's address once the loader has filled it in. Code calls through it with a RIP-relative
+//! load or `call [rip + slot]`. Only the slots that some code refers to are imported.
+
+use crate::format::*;
+use object::{Symbol, foreign_id};
+
+/// Each allowed function, with its DLL. Nothing outside this list can be imported, so a program
+/// can't pull in a C runtime by naming one of its functions.
+pub const ALLOWED: [(&str, &str); 8] = [
+    ("KERNEL32.dll", "ExitProcess"),
+    ("KERNEL32.dll", "GetStdHandle"),
+    ("KERNEL32.dll", "WriteFile"),
+    ("KERNEL32.dll", "GetLastError"),
+    ("KERNEL32.dll", "VirtualAlloc"),
+    ("KERNEL32.dll", "VirtualFree"),
+    ("KERNEL32.dll", "VirtualQuery"),
+    ("KERNEL32.dll", "GetCurrentThreadStackLimits"),
+];
+
+/// The symbol of a function's slot in the IAT.
+pub fn slot(name: &str) -> Symbol {
+    Symbol::Static(foreign_id(name))
+}
+
+/// The index in `ALLOWED` of the function whose slot this is.
+pub fn allowed_index(symbol: Symbol) -> Option<usize> {
+    let key = symbol.key();
+    let mut index = 0;
+    while index < ALLOWED.len() {
+        if slot(ALLOWED[index].1).key() == key {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Where each part of the import tables lies, from the start of the tables.
+pub struct Tables {
+    pub bytes: Vec<u8>,
+    /// The offset of each used function's slot, by its index in `ALLOWED`.
+    pub slots: Vec<(usize, u64)>,
+    pub iat_size: u64,
+    pub descriptors: u64,
+    pub descriptors_size: u64,
+}
+
+impl Tables {
+    pub fn slot_offset(&self, index: usize) -> Option<u64> {
+        for &(used, offset) in &self.slots {
+            if used == index {
+                return Some(offset);
+            }
+        }
+        None
+    }
+}
+
+/// The IAT, the import descriptors, the lookup tables, the hints and names, and the DLLs' names,
+/// for the functions in `used` (indices into `ALLOWED`, in order). `start` is their RVA. They
+/// begin with the IAT, which is 8-byte aligned if `start` is.
+pub fn tables(used: &[usize], start: u64) -> Tables {
+    let dlls = dlls_of(used);
+
+    // First pass: offsets.
+    let mut slots = Vec::new();
+    let mut iat_of = Vec::new();
+    let mut offset = 0u64;
+    for dll in &dlls {
+        iat_of.push(offset);
+        for &index in used {
+            if ALLOWED[index].0 == *dll {
+                slots.push((index, offset));
+                offset += 8;
+            }
+        }
+        offset += 8;
+    }
+    let iat_size = offset;
+    let descriptors = offset;
+    let descriptors_size = IMPORT_DESCRIPTOR_BYTES * (dlls.len() as u64 + 1);
+    offset = align_up(descriptors + descriptors_size, 8);
+    let mut lookup_of = Vec::new();
+    for dll in &dlls {
+        lookup_of.push(offset);
+        offset += 8 * (count_in(used, dll) + 1);
+    }
+    let mut hint_of = Vec::new();
+    for &index in used {
+        offset = align_up(offset, 2);
+        hint_of.push((index, offset));
+        offset += 2 + ALLOWED[index].1.len() as u64 + 1;
+    }
+    let mut name_of = Vec::new();
+    for dll in &dlls {
+        name_of.push(offset);
+        offset += dll.len() as u64 + 1;
+    }
+
+    // Second pass: bytes.
+    let mut bytes = vec![0u8; offset as usize];
+    for (d, dll) in dlls.iter().enumerate() {
+        let mut entry = 0u64;
+        for &index in used {
+            if ALLOWED[index].0 != *dll {
+                continue;
+            }
+            let hint = start + hint_offset(&hint_of, index);
+            set_u64(&mut bytes, (iat_of[d] + 8 * entry) as usize, hint);
+            set_u64(&mut bytes, (lookup_of[d] + 8 * entry) as usize, hint);
+            entry += 1;
+        }
+        let at = (descriptors + IMPORT_DESCRIPTOR_BYTES * d as u64) as usize;
+        set_u32(&mut bytes, at, (start + lookup_of[d]) as u32);
+        set_u32(&mut bytes, at + 12, (start + name_of[d]) as u32);
+        set_u32(&mut bytes, at + 16, (start + iat_of[d]) as u32);
+        put_name(&mut bytes, name_of[d] as usize, dll);
+    }
+    for &(index, at) in &hint_of {
+        put_name(&mut bytes, at as usize + 2, ALLOWED[index].1);
+    }
+
+    Tables {
+        bytes,
+        slots,
+        iat_size,
+        descriptors,
+        descriptors_size,
+    }
+}
+
+fn dlls_of(used: &[usize]) -> Vec<&'static str> {
+    let mut dlls: Vec<&'static str> = Vec::new();
+    for &index in used {
+        let dll = ALLOWED[index].0;
+        if !dlls.iter().any(|it| *it == dll) {
+            dlls.push(dll);
+        }
+    }
+    dlls
+}
+
+fn count_in(used: &[usize], dll: &str) -> u64 {
+    let mut count = 0;
+    for &index in used {
+        if ALLOWED[index].0 == dll {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn hint_offset(hints: &[(usize, u64)], index: usize) -> u64 {
+    for &(used, offset) in hints {
+        if used == index {
+            return offset;
+        }
+    }
+    0
+}
+
+/// The name is followed by the zero that `bytes` already has there.
+fn put_name(bytes: &mut [u8], at: usize, name: &str) {
+    bytes[at..at + name.len()].copy_from_slice(name.as_bytes());
+}

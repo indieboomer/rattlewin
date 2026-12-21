@@ -1,0 +1,492 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A linker that joins objects into a PE32+ executable for Windows x64, with no C runtime.
+//!
+//! | Section  | Rights        | Holds                                                         |
+//! |----------|---------------|---------------------------------------------------------------|
+//! | `.text`  | Read, execute | Code                                                          |
+//! | `.rdata` | Read          | Constants, the import tables and the IAT, unwind data         |
+//! | `.data`  | Read, write   | Variables, then zeros for `Zeroed` and then `Cache` items     |
+//! | `.reloc` | Read          | A DIR64 base relocation for each absolute pointer in a static |
+//!
+//! `.data` and `.reloc` are left out when empty. Addresses are RVAs, so code relocations are
+//! filled in as if the image were loaded at 0. That gives the same bytes as at any base, since
+//! code refers to things only by distance. Pointers in statics hold the preferred address, and
+//! the loader moves them by the base relocations. The image stays under 1 GiB, so every field
+//! reaches its target and none needs a stub. Thread locals are refused.
+//!
+//! No theorem covers this linker, so no verdict uses it.
+
+#![targets("x86_64-linux")]
+
+mod format;
+pub mod imports;
+mod write;
+
+use base::Name;
+use format::*;
+use object::{Contents, Declaration, Marker, Object, Rope, Runtime, Symbol};
+use std::collections::HashMap;
+
+/// The most that the image may take in memory.
+const MAX_IMAGE_BYTES: u64 = 1 << 30;
+
+/// Code is aligned as the ELF linker aligns it, so that loops stay aligned.
+const CODE_ALIGNMENT: u64 = 16;
+
+#[derive(Debug, Drop)]
+pub enum Error {
+    /// This item is defined twice.
+    Duplicate(Name),
+    /// No object defines this import.
+    Undefined(Name),
+    /// This import is defined with another interface.
+    Stale(Name),
+    /// This item refers to a symbol that nothing defines, or that Win64 doesn't support.
+    UnknownTarget(Name, Symbol),
+    /// This item's alignment isn't a power of two, or is over a page.
+    BadAlignment(Name),
+    /// This item's relocations or pointers lie outside it.
+    Malformed(Name),
+    /// This item is a thread local, which Win64 doesn't support yet.
+    ThreadLocal(Name),
+    /// No object defines `Runtime::Start` as code.
+    NoStart,
+    /// The image would take more than `MAX_IMAGE_BYTES`.
+    TooLarge,
+}
+
+#[derive(Clone, Copy)]
+pub enum Subsystem {
+    Console,
+    Windows,
+}
+
+/// What the runtime asks of the image, beside its objects.
+#[derive(Drop)]
+pub struct Options {
+    pub subsystem: Subsystem,
+    pub stack_reserve: u64,
+    pub stack_commit: u64,
+    /// `UNWIND_INFO` for these functions, in the order of their addresses. Each covers its
+    /// whole function.
+    pub unwind: Vec<(Symbol, Vec<u8>)>,
+}
+
+/// The executable, and a map of where each item went.
+#[derive(Drop)]
+pub struct Linked {
+    pub image: Rope,
+    pub map: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Text,
+    Rdata,
+    Data,
+    Zeros,
+    Cache,
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    part: Part,
+    offset: u64,
+    size: u64,
+}
+
+/// How far each part extends, and the largest alignment in it.
+#[derive(Clone, Copy)]
+struct Extent {
+    size: u64,
+    align: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Sizes {
+    text: Extent,
+    rdata: Extent,
+    data: Extent,
+    zeros: Extent,
+    cache: Extent,
+}
+
+/// Makes an executable that starts at `Runtime::Start`.
+pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
+    let (places, mut sizes) = measure(objects)?;
+    check_imports(objects, &places)?;
+    let start = match places.get(&Symbol::Runtime(Runtime::Start).key()) {
+        Some(place) if place.part == Part::Text => *place,
+        _ => return Err(Error::NoStart),
+    };
+    let used = used_imports(objects, &places);
+
+    // `.rdata` ends with the import tables, then the unwind data, then `.pdata`.
+    let imports_at = align_up(sizes.rdata.size, 8);
+    let imports_size = imports::tables(&used, 0).bytes.len() as u64;
+    let unwind_at = align_up(imports_at + imports_size, 4);
+    let mut pdata_at = unwind_at;
+    for (_, info) in &options.unwind {
+        pdata_at = align_up(pdata_at + info.len() as u64, 4);
+    }
+    sizes.rdata.size = pdata_at + RUNTIME_FUNCTION_BYTES * options.unwind.len() as u64;
+    sizes.rdata.align = sizes.rdata.align.max(8);
+
+    let rvas = Rvas::new(&sizes)?;
+    let imports_rva = rvas.rdata + imports_at;
+    let tables = imports::tables(&used, imports_rva);
+    let resolver = Resolver {
+        places: &places,
+        rvas: &rvas,
+        tables: &tables,
+        imports_rva,
+    };
+
+    let mut text = vec![0u8; sizes.text.size as usize];
+    let mut rdata = vec![0u8; sizes.rdata.size as usize];
+    let mut data = vec![0u8; sizes.data.size as usize];
+    let mut pointers: Vec<u64> = Vec::new();
+    let mut map = String::new();
+
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let declaration = definition.declaration();
+                let place = match places.get(&definition.symbol().key()) {
+                    Some(place) => *place,
+                    None => return Err(Error::Malformed(declaration.name().clone())),
+                };
+                let at = rvas.of(place);
+                map.push_str(&format!(
+                    "{:08x} {:>8} {:<13} {}\n",
+                    at,
+                    place.size,
+                    part_name(place.part),
+                    declaration.name().as_str()
+                ));
+                match definition.contents() {
+                    Contents::Code(code) => {
+                        let bytes = code.bytes();
+                        let start = place.offset as usize;
+                        let piece = &mut text[start..start + bytes.len()];
+                        piece.copy_from_slice(bytes);
+                        for relocation in code.relocations() {
+                            if relocation.end() > bytes.len() as u64 {
+                                return Err(Error::Malformed(declaration.name().clone()));
+                            }
+                            let target = resolver.find(relocation.target(), declaration)?;
+                            relocation.apply(piece, at, target);
+                        }
+                    }
+                    Contents::Constant(value) | Contents::Variable(value) => {
+                        let bytes = value.bytes().to_vec();
+                        let start = place.offset as usize;
+                        let section = if place.part == Part::Rdata {
+                            &mut rdata
+                        } else {
+                            &mut data
+                        };
+                        let piece = &mut section[start..start + bytes.len()];
+                        piece.copy_from_slice(&bytes);
+                        for pointer in value.pointers() {
+                            let field = pointer.offset();
+                            if field > bytes.len() as u64 || bytes.len() as u64 - field < 8 {
+                                return Err(Error::Malformed(declaration.name().clone()));
+                            }
+                            let target = resolver.find(pointer.target(), declaration)?;
+                            let address = IMAGE_BASE.wrapping_add(target).wrapping_add(pointer.addend());
+                            set_u64(piece, field as usize, address);
+                            pointers.push(at + field);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let tables_end = imports_at as usize + tables.bytes.len();
+    rdata[imports_at as usize..tables_end].copy_from_slice(&tables.bytes);
+    write_unwind(&mut rdata, options, &places, &rvas, unwind_at, pdata_at)?;
+
+    pointers.sort();
+    let mut image = write::Image {
+        entry: rvas.of(start),
+        subsystem: options.subsystem,
+        stack_reserve: options.stack_reserve,
+        stack_commit: options.stack_commit,
+        text,
+        rdata,
+        data,
+        data_virtual: rvas.data_size,
+        relocations: write::base_relocations(&pointers),
+        directories: [(0u32, 0u32); 16],
+    };
+    image.directories[IMAGE_DIRECTORY_ENTRY_IMPORT] = (
+        (imports_rva + tables.descriptors) as u32,
+        tables.descriptors_size as u32,
+    );
+    image.directories[IMAGE_DIRECTORY_ENTRY_IAT] = (imports_rva as u32, tables.iat_size as u32);
+    if !options.unwind.is_empty() {
+        image.directories[IMAGE_DIRECTORY_ENTRY_EXCEPTION] = (
+            (rvas.rdata + pdata_at) as u32,
+            (RUNTIME_FUNCTION_BYTES * options.unwind.len() as u64) as u32,
+        );
+    }
+    let file = write::write(&mut image, &rvas);
+
+    for &index in &used {
+        let (dll, function) = imports::ALLOWED[index];
+        map.push_str(&format!("import {dll}!{function}\n"));
+    }
+    Ok(Linked {
+        image: Rope::from_vec(file),
+        map,
+    })
+}
+
+/// Fills in each function's `UNWIND_INFO` and its `RUNTIME_FUNCTION`.
+fn write_unwind(
+    rdata: &mut [u8],
+    options: &Options,
+    places: &HashMap<u128, Place>,
+    rvas: &Rvas,
+    unwind_at: u64,
+    pdata_at: u64,
+) -> Result<(), Error> {
+    let mut info_at = unwind_at;
+    let mut entry = pdata_at as usize;
+    let mut last_end = 0u64;
+    for (symbol, info) in &options.unwind {
+        let place = match places.get(&symbol.key()) {
+            Some(place) if place.part == Part::Text => *place,
+            _ => return Err(Error::UnknownTarget(Name::new("unwind data"), *symbol)),
+        };
+        let begin = rvas.of(place);
+        if begin < last_end || place.size == 0 {
+            return Err(Error::Malformed(Name::new("unwind data")));
+        }
+        last_end = begin + place.size;
+        let start = info_at as usize;
+        rdata[start..start + info.len()].copy_from_slice(info);
+        set_u32(rdata, entry, begin as u32);
+        set_u32(rdata, entry + 4, last_end as u32);
+        set_u32(rdata, entry + 8, (rvas.rdata + info_at) as u32);
+        info_at = align_up(info_at + info.len() as u64, 4);
+        entry += RUNTIME_FUNCTION_BYTES as usize;
+    }
+    Ok(())
+}
+
+/// Where each section and part starts in memory. `write::write` lays out the same sections.
+#[derive(Clone, Copy)]
+pub(crate) struct Rvas {
+    pub(crate) text: u64,
+    pub(crate) rdata: u64,
+    pub(crate) data: u64,
+    /// Zero if there is no `.data`.
+    pub(crate) data_size: u64,
+    pub(crate) reloc: u64,
+    zeros: u64,
+    cache: u64,
+}
+
+impl Rvas {
+    fn new(sizes: &Sizes) -> Result<Rvas, Error> {
+        let text = write::FIRST_SECTION_RVA;
+        let rdata = text + align_up(sizes.text.size.max(1), SECTION_ALIGNMENT);
+        let data = rdata + align_up(sizes.rdata.size.max(1), SECTION_ALIGNMENT);
+        let zeros = align_up(sizes.data.size, sizes.zeros.align);
+        let cache = align_up(zeros + sizes.zeros.size, sizes.cache.align);
+        let data_size = cache + sizes.cache.size;
+        let reloc = data + align_up(data_size, SECTION_ALIGNMENT);
+        if reloc > MAX_IMAGE_BYTES - SECTION_ALIGNMENT {
+            return Err(Error::TooLarge);
+        }
+        Ok(Rvas {
+            text,
+            rdata,
+            data,
+            data_size,
+            reloc,
+            zeros,
+            cache,
+        })
+    }
+
+    fn of(&self, place: Place) -> u64 {
+        let base = match place.part {
+            Part::Text => self.text,
+            Part::Rdata => self.rdata,
+            Part::Data => self.data,
+            Part::Zeros => self.data + self.zeros,
+            Part::Cache => self.data + self.cache,
+        };
+        base + place.offset
+    }
+}
+
+/// Finds the RVA of each symbol that an item refers to.
+struct Resolver<'a> {
+    places: &'a HashMap<u128, Place>,
+    rvas: &'a Rvas,
+    tables: &'a imports::Tables,
+    imports_rva: u64,
+}
+
+impl<'a> Resolver<'a> {
+    fn find(&self, symbol: Symbol, from: &Declaration) -> Result<u64, Error> {
+        if let Some(place) = self.places.get(&symbol.key()) {
+            return Ok(self.rvas.of(*place));
+        }
+        if let Symbol::Marker(Marker::LoadAddress) = symbol {
+            return Ok(0);
+        }
+        if let Some(index) = imports::allowed_index(symbol) {
+            if let Some(offset) = self.tables.slot_offset(index) {
+                return Ok(self.imports_rva + offset);
+            }
+        }
+        Err(Error::UnknownTarget(from.name().clone(), symbol))
+    }
+}
+
+fn part_of(contents: &Contents) -> Option<Part> {
+    match contents {
+        Contents::Code(_) => Some(Part::Text),
+        Contents::Constant(_) => Some(Part::Rdata),
+        Contents::Variable(_) => Some(Part::Data),
+        Contents::Zeroed(_, _) => Some(Part::Zeros),
+        Contents::Cache(_, _) => Some(Part::Cache),
+        Contents::ThreadLocal(_, _) => None,
+    }
+}
+
+fn part_name(part: Part) -> &'static str {
+    match part {
+        Part::Text => ".text",
+        Part::Rdata => ".rdata",
+        Part::Data => ".data",
+        Part::Zeros => ".data(zeros)",
+        Part::Cache => ".data(cache)",
+    }
+}
+
+/// Gives each item its place in its part, in the objects' order.
+fn measure(objects: &[Object]) -> Result<(HashMap<u128, Place>, Sizes), Error> {
+    let empty = Extent { size: 0, align: 1 };
+    let mut sizes = Sizes {
+        text: empty,
+        rdata: empty,
+        data: empty,
+        zeros: empty,
+        cache: empty,
+    };
+    let mut places = HashMap::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let name = definition.declaration().name();
+                let contents = definition.contents();
+                let part = match part_of(contents) {
+                    Some(part) => part,
+                    None => return Err(Error::ThreadLocal(name.clone())),
+                };
+                let align = match part {
+                    Part::Text => CODE_ALIGNMENT,
+                    _ => contents.align().max(1),
+                };
+                if align & (align - 1) != 0 || align > SECTION_ALIGNMENT {
+                    return Err(Error::BadAlignment(name.clone()));
+                }
+                let size = contents.size() as u64;
+                if size > MAX_IMAGE_BYTES {
+                    return Err(Error::TooLarge);
+                }
+                let extent = match part {
+                    Part::Text => &mut sizes.text,
+                    Part::Rdata => &mut sizes.rdata,
+                    Part::Data => &mut sizes.data,
+                    Part::Zeros => &mut sizes.zeros,
+                    Part::Cache => &mut sizes.cache,
+                };
+                let offset = align_up(extent.size, align);
+                extent.size = offset + size;
+                extent.align = extent.align.max(align);
+                if extent.size > MAX_IMAGE_BYTES {
+                    return Err(Error::TooLarge);
+                }
+                if places.insert(definition.symbol().key(), Place { part, offset, size }).is_some() {
+                    return Err(Error::Duplicate(name.clone()));
+                }
+            }
+        }
+    }
+    Ok((places, sizes))
+}
+
+/// Each object's imports are defined, with the interface that the object was compiled against.
+fn check_imports(objects: &[Object], places: &HashMap<u128, Place>) -> Result<(), Error> {
+    let mut declarations: HashMap<u128, &Declaration> = HashMap::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                declarations.insert(definition.symbol().key(), definition.declaration());
+            }
+        }
+    }
+    for object in objects {
+        for import in object.imports() {
+            let key = import.symbol().key();
+            match declarations.get(&key) {
+                Some(defined) => {
+                    if !defined.matches(import) {
+                        return Err(Error::Stale(import.name().clone()));
+                    }
+                }
+                None => {
+                    if imports::allowed_index(import.symbol()).is_none() && !places.contains_key(&key) {
+                        return Err(Error::Undefined(import.name().clone()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The allowed functions that some code or pointer refers to, in the order of `ALLOWED`.
+fn used_imports(objects: &[Object], places: &HashMap<u128, Place>) -> Vec<usize> {
+    let mut wanted = vec![false; imports::ALLOWED.len()];
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let contents = definition.contents();
+                for relocation in contents.relocations() {
+                    note_import(&mut wanted, relocation.target(), places);
+                }
+                for pointer in contents.pointers() {
+                    note_import(&mut wanted, pointer.target(), places);
+                }
+            }
+        }
+    }
+    let mut used = Vec::new();
+    for index in 0..wanted.len() {
+        if wanted[index] {
+            used.push(index);
+        }
+    }
+    used
+}
+
+fn note_import(wanted: &mut [bool], symbol: Symbol, places: &HashMap<u128, Place>) {
+    if places.contains_key(&symbol.key()) {
+        return;
+    }
+    if let Some(index) = imports::allowed_index(symbol) {
+        wanted[index] = true;
+    }
+}

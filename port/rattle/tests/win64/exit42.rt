@@ -1,0 +1,5 @@
+// Win64 M1: the process exits with what main returns.
+
+fn main() -> u8 {
+    42
+}

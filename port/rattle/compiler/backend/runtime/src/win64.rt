@@ -1,0 +1,121 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The runtime of a Windows x64 program with no C runtime: a start that calls `main` and ends
+//! the process with its result, and the routines that every program needs.
+//!
+//! The main thread runs on the stack that Windows gives it. The executable asks for that stack to
+//! be committed whole, so it has no guard page and no page of it faults on first use. The start
+//! checks that, from `NT_TIB` in the TEB: `StackBase` (`gs:[0x08]`) less `StackLimit`
+//! (`gs:[0x10]`) must be at least the stack's size. Rattle's limit lies `MARGIN` above
+//! `StackLimit` plus the usual reserve, so a call into Windows from a routine has room below.
+//!
+//! Nothing here reads arguments, the environment or thread locals, and there are no system calls
+//! yet. A link that wants one fails with the call's name.
+//!
+//! | Routine   | On Windows                                                                   |
+//! |-----------|------------------------------------------------------------------------------|
+//! | Overflow  | `int3`: the process ends with STATUS_BREAKPOINT, 0x80000003                   |
+//! | Panic     | `ud2`: the process ends with STATUS_ILLEGAL_INSTRUCTION, 0xC000001D           |
+//!
+//! No theorem covers this runtime.
+
+use crate::thread::record_settings;
+use crate::{Fills, RuntimeConfig, breakpoint, routine, settings, table_bytes, ud2};
+use assembler::AluOp::{Cmp, Sub};
+use assembler::Instruction::{Alu, Lea, Mov, MovAbs, ZeroExtend};
+use assembler::Register::{R8, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdx, Rsp};
+use assembler::RelativeOp::{Call, JumpIf};
+use assembler::Source::{Imm, Reg};
+use assembler::{Address, Assembler, Condition, Width};
+use object::{Code, Declaration, Field, Object, Relocation, Runtime, Symbol, foreign_id};
+
+/// Room below Rattle's stack limit for Windows' own frames, such as those of a system call or
+/// of the exception dispatcher.
+pub const MARGIN: u64 = 64 * 1024;
+
+/// The stack's size if none is given: the most that `DEFAULT_STACK_BYTES` allows, up to 8 MiB,
+/// since all of it is committed.
+pub const DEFAULT_STACK: u64 = 8 * 1024 * 1024;
+
+/// The bytes of the start's prologue, `sub rsp, 40`, which `START_UNWIND` describes.
+const START_FRAME: i32 = 40;
+
+/// `UNWIND_INFO` version 1 for the start: a 4-byte prologue that allocates 40 bytes.
+pub const START_UNWIND: [u8; 8] = [1, 4, 1, 0, 4, 0x42, 0, 0];
+
+/// The start and the routines. `START_UNWIND` describes the start. Each stack keeps `reserve`
+/// bytes below its limit, and the main thread's has `stack` bytes, which must all be committed.
+pub fn object(
+    main: Declaration,
+    fills: &Fills,
+    defaults: RuntimeConfig,
+    stack: u64,
+    reserve: u32,
+) -> Object {
+    let tables = table_bytes(defaults.table_space());
+    let definitions = vec![
+        routine(
+            Runtime::Start,
+            "_start",
+            start(main.symbol(), fills, stack, tables, reserve as i32),
+        ),
+        routine(Runtime::Overflow, "_overflow", breakpoint()),
+        routine(Runtime::Panic, "_panic", ud2()),
+        settings(tables),
+    ];
+    let mut imports = fills.imports.clone();
+    imports.push(main);
+    Object::new(definitions, imports)
+}
+
+/// Reached with `rsp` 8 more than a multiple of 16, under the return address into Windows.
+fn start(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: i32) -> Code {
+    let mut asm = Assembler::new();
+    // The prologue: 32 bytes of shadow space for Windows, and `rsp` a multiple of 16.
+    asm.emit(Alu(Sub, Rsp, Imm(START_FRAME)));
+
+    // rax = StackLimit, rcx = StackBase.
+    asm.append(&Code::new(
+        vec![
+            0x65, 0x48, 0x8b, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00, // mov rax, gs:[0x10]
+            0x65, 0x48, 0x8b, 0x0c, 0x25, 0x08, 0x00, 0x00, 0x00, // mov rcx, gs:[0x08]
+        ],
+        Vec::new(),
+    ));
+    // The whole stack must be committed already.
+    asm.emit(Mov(Rdx, Reg(Rcx)));
+    asm.emit(Alu(Sub, Rdx, Reg(Rax)));
+    asm.emit(MovAbs(R8, stack));
+    asm.emit(Alu(Cmp, Rdx, Reg(R8)));
+    asm.refer(JumpIf(Condition::Below), Symbol::Runtime(Runtime::Overflow));
+
+    // `r13` is the lowest address that Rattle may use, and `r12` the size of a thread's stack.
+    asm.emit(Lea(R13, Address { base: Rax, offset: MARGIN as i32 }));
+    asm.emit(MovAbs(R12, stack));
+    record_settings(&mut asm, tables);
+
+    // As `thread::run_main` does, but with no pointers to fill in and no signals.
+    asm.emit(Mov(Rbx, Reg(R13)));
+    asm.emit(Lea(R15, Address { base: Rbx, offset: reserve }));
+    asm.emit(Mov(Rbp, Imm(0)));
+    asm.emit(Mov(R14, Imm(0)));
+    fills.make_tables(&mut asm);
+    asm.refer(Call, main);
+
+    // ExitProcess(main's u8, zero-extended).
+    asm.emit(Mov(Rcx, Reg(Rax)));
+    asm.emit(ZeroExtend(Rcx, Width::Bits8));
+    asm.append(&call_import("ExitProcess"));
+    asm.append(&Code::new(vec![0xcc], Vec::new())); // ExitProcess doesn't return.
+    asm.finish_short()
+}
+
+/// `call [rip + slot]`, through the function's slot in the IAT. The caller keeps `rsp` a multiple
+/// of 16, with 32 bytes of shadow space above it.
+pub fn call_import(name: &str) -> Code {
+    Code::new(
+        vec![0xff, 0x15, 0, 0, 0, 0],
+        vec![Relocation::new(2, Field::Near, Symbol::Static(foreign_id(name)))],
+    )
+}
