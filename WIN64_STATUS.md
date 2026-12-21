@@ -1,0 +1,96 @@
+# Rattle Win64 — status
+
+Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
+
+| Milestone | State |
+| --- | --- |
+| Build host + upstream bootstrap | **Running** (Docker, see below) |
+| M0 — standalone loader test | **Done, verified on Windows 10 x64** |
+| M1 — real Rattle `main` → PE32+ | **Drafted, not yet compiled** (waiting on the bootstrap) |
+| M2 — stdout, data, pages | Not started |
+| `-Oz`, benchmarks B01–B05 | Not started |
+
+The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
+
+## Baseline
+
+| | |
+| --- | --- |
+| Upstream | `anthropics/rattle` @ `3237c1496bb7566637d2bacf51c67d8c984d4e56` (same as the spec's analysed revision) |
+| Working branch | `win64` in the `rattle-work` Docker volume, `/work/rattle` |
+| Build host | Docker Desktop (WSL2 kernel 6.18), `ubuntu:24.04`, 20 CPUs, **16 GB RAM** (upstream asks for 32 GiB), AVX2 |
+| Toolchain | gcc 13.3, rustup (stable 1.100.1, pinned nightly-2026-08-15 for AnTT), Bazelisk → Bazel 9.4, LLVM 18 (`llvm-readobj`, `llvm-objdump`) |
+| Test machine | Windows 10 Pro 10.0.19045 x64 (this host) |
+| Image recipe | [docker/Dockerfile](docker/Dockerfile) → `rattlewin-build:1` |
+
+Upstream can't be checked out on NTFS (it contains `antt/crates/antt-refiner/src/con.rs`, a reserved device name on Windows). So the compiler fork lives in a Docker volume, and this repository holds docs, tools, tests and exported patches.
+
+## M0 results
+
+Built by [tools/pe/m0.py](tools/pe/m0.py) (hand-assembled code, independent reference writer [tools/pe/pewrite.py](tools/pe/pewrite.py)), checked by [tools/pe/pecheck.py](tools/pe/pecheck.py), run by [tests/win64/run-exits.ps1](tests/win64/run-exits.ps1).
+
+| Image | Bytes | Layout | Windows result |
+| --- | ---: | --- | --- |
+| `m0-exit0.exe` | 1536 | `.text` RX + `.rdata` R | exit 0 ✅ |
+| `m0-exit42.exe` | 1536 | same | exit 42 ✅ |
+| `m0-exit255.exe` | 1536 | same | exit 255 ✅ |
+| `m0-merged42.exe` | 1024 | one RX section holding code, IAT, `.pdata` | exit 42 ✅ |
+| `m0-reloc.exe` | 2048 | `.text` + `.rdata` + `.reloc`, one DIR64 | exit 42 ✅: loaded away from the preferred base, pointer relocated correctly |
+| `m0-stack-{lazy,full}.exe` | 1536 | TEB probe, 8 MiB reserve | lazy commit: < 64 KiB committed; full commit: all 8 MiB committed, lowest byte writable |
+| `m0-guard-{lazy,full}.exe` | 1536 | TEB probe | lazy: 2045 pages below `StackLimit`; full: 0, so `StackLimit` = reservation base |
+
+```powershell
+python tools/pe/m0.py build/m0
+python tools/pe/pecheck.py --allow KERNEL32.dll:ExitProcess build/m0/*.exe
+powershell -File tests/win64/run-exits.ps1 -Dir build/m0 -Cases 'm0-exit0.exe=0,m0-exit42.exe=42,m0-exit255.exe=255,m0-merged42.exe=42,m0-reloc.exe=42'
+```
+
+What M0 established on the real loader:
+
+- PE32+ with `TimeDateStamp = 0`, `DYNAMIC_BASE | HIGH_ENTROPY_VA | NX_COMPAT`, and **no relocation directory** loads and runs when the code is purely RIP-relative. Base relocations are needed only for absolute pointers in data.
+- A DIR64 fixup in a read-only section is applied correctly at a randomized base. `m0-reloc` tells "relocated" (42) apart from "loaded at the preferred base" (2) and "wrong pointer" (1), so it proves a real relocation and not just a run.
+- The IAT may live in a read-only section (`.rdata`) or even in the RX code section; the loader writes it anyway. That lets B01 drop to one section and 1024 bytes without any RWX section.
+- Rebuilds are byte-identical (checked with `cmp`).
+- `.pdata` + `UNWIND_INFO` (`UWOP_ALLOC_SMALL`) for the start routine pass `llvm-readobj --unwind` and `pecheck`.
+
+- With `SizeOfStackCommit = SizeOfStackReserve` the main thread's whole stack is committed at entry, with no guard page, and `NT_TIB.StackLimit` (`gs:[0x10]`) is the reservation's base. So the Win64 start needs neither probing nor `__chkstk`: it checks `StackBase - StackLimit >= size` and puts Rattle's floor 64 KiB above `StackLimit`.
+
+Spec errata found so far:
+
+- The §7 PowerShell runner reads `$p.ExitCode` after `Start-Process -PassThru` + `WaitForExit(ms)`. That gives an empty exit code unless `$p.Handle` is read right after start. `run-exits.ps1` does this.
+
+Size floor note for later (§8): with `FileAlignment = 512` the smallest images are 1024 B (headers + one section) and 1536 B (two sections). A C build with `/MERGE` can also reach 1024 B, so winning B01 strictly needs a trick beyond section merging. That's for the `-Oz` phase.
+
+## M1 design
+
+Findings that shape the port:
+
+1. **Linker.** `link::link` lays out fixed ELF sections (`Section::start` hard-codes a headers page, then `.rela`, `.rodata`, `.text`, …, each `in_pages`). It is proved, and ELF-specific in its addresses. The PE linker will be a **new crate `compiler/backend/pe`** that reuses `object` (symbols, `Contents`, `Relocation::apply`) but has its own serial layout: `.text` RX, `.rdata` R (constants, import tables, `.pdata`/`.xdata`), `.data` RW (+ zeroed tail for `Zeroed`/`Cache`/`Settings`), `.reloc` only when there are absolute pointers. `ThreadLocal` and stubs (`NearOrStub`, `FarLow`, …) are refused with the item's name, and so are images ≥ 2 GiB.
+2. **Imports.** IAT slots get linker-defined symbols. Runtime code calls them with `call [rip+disp32]` (`FF 15`, a `Field::Near` relocation, since the disp32 ends the instruction). No thunks are needed for runtime-only calls.
+3. **Pointers.** `Data::pointers()` become preferred-VA values + one DIR64 per *field*. The Linux `PointersStart/End` list and `fill_in_pointers` are dropped for Win64. Their only consumer is `thread::run_main`, which the Win64 start replaces.
+4. **Start.** A new `Starter::Win64` start object, not `with_start` (that one drags in clone/futex/mmap/vDSO/SIGPIPE routines). It reproduces `record_settings` + `run_main`'s register contract: RBX = stack floor, R15 = RBX + reserve, RBP = R14 = 0, `fills.make_tables`, `call main`, then `movzx ecx, al` → `ExitProcess`. The stack floor comes from the TEB/`GetCurrentThreadStackLimits`, with pages committed ahead (probe or `SizeOfStackCommit`). This gets tested on Windows before it's trusted.
+5. **Red zone.** `baseline/src/prologue.rt::open_frame` stores RBP at `[rsp-8]` before moving RSP. The Win64 target needs a variant prologue. `thread::spawn` also uses the red zone, but threads are refused on Win64.
+6. **CLI.** `--target x86_64-windows-nocrt` on `build` only at first, Linux the default; it requires `--unproved --baseline`; `--image`, verdicts and foreign objects are refused.
+
+## M1 code (drafted in `port/rattle/`, synced to branch `win64` in `/work/dev`)
+
+Not compiled yet, since there is no Rattle compiler until the bootstrap finishes. Expect a round of compile fixes.
+
+| File | What |
+| --- | --- |
+| `compiler/backend/pe/` | New crate. `link(objects, options) -> Linked { image, map }`: index (Duplicate/Stale/Undefined), placement into `.text`/`.rdata`/`.data` (+zeros, cache), import tables from an allowlist (KERNEL32 only; only referenced functions), `.pdata` from runtime-supplied `UNWIND_INFO`, `Relocation::apply` in RVA space, pointers → preferred VA + one DIR64 per field, headers matching `tools/pe/pewrite.py`. Refuses thread locals, unknown targets (naming the referring item), alignments over a page, images over 1 GiB. |
+| `compiler/backend/runtime/src/win64.rt` | `Start`, `Overflow` (`int3` → 0x80000003), `Panic` (`ud2` → 0xC000001D), `Settings`. The start runs `sub rsp,40` (its `UNWIND_INFO` is supplied), reads the TEB and checks the stack is fully committed, then `record_settings` → RBX/R15/RBP/R14 → `make_tables` → `call main` → `movzx` → `call [rip+ExitProcess]`. No `fill_in_pointers`, no signals, no system calls. |
+| `compiler/backend/codegen/src/program.rt` | `link_program_win64`: fills, Win64 runtime + `tables::object` + `byte_routines` (audited: they use no system calls and nothing below RSP), then `pe::link`. |
+| `compiler/cli/src/{arguments,steps}.rt` | `--target x86_64-windows-nocrt`: only `build --unproved --baseline`; refuses `--image`, `--incremental`/`--watch` and `--tests`; stack from 256 KiB to 256 MiB. `link_inputs` keeps the foreign-crossing check and the reachability load, then writes `OUT` and `OUT.map`. |
+| `tests/win64/` | `exit0/42/255.rt`, `compute.rt` (recursion, a 10 KB frame, 10,000-deep calls → 56), `overflow.rt` (→ 0x80000003). |
+
+Red-zone audit (§5). Below-RSP accesses in the backend are `baseline/src/prologue.rt::open_frame`, `optimizing/lowering/src/shared/wrapper.rt`, `abi/ffi/adapters/src/code.rt`, and in the runtime `futex`, `report`, `thread::spawn` and `vdso`. The Win64 runtime includes none of the runtime ones, and Win64 refuses the optimizing generator and FFI. **Still open: `open_frame`.** Plan: carry a flag from `build::Config` → `build/objects` `Emitter` → `x64_backend::Scratch` → `Codegen`, and emit `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`. That leaves the same RBP and saved-RBP slot (the assembler has no `push`). This will be done once the compiler exists.
+
+Unwind (§5): only the start routine has `.pdata` for now. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
+
+## Next steps
+
+1. Bootstrap finishes → record the Linux control result (`bank`), the `sha256` of `build/rattle`, wall time and peak RSS.
+2. Rebuild the compiler from `/work/dev` (`./bootstrap.sh build/rattle`, ~45 min) and fix compile errors.
+3. Build `tests/win64/*.rt` for Win64; check with `pecheck.py`, disassemble, run on Windows.
+4. Win64 prologue variant; `.pdata` for Rattle frames, or a documented refusal.
