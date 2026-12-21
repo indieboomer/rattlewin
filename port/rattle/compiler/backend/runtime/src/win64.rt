@@ -25,7 +25,7 @@
 use crate::thread::record_settings;
 use crate::{Calls, Fills, RuntimeConfig, breakpoint, routine, settings, table_bytes, ud2};
 use assembler::AluOp::{Cmp, Sub};
-use assembler::Instruction::{Alu, Lea, Mov, MovAbs, ZeroExtend};
+use assembler::Instruction::{self, Alu, Lea, Mov, MovAbs, Store, ZeroExtend};
 use assembler::Register::{R8, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdx, Rsp};
 use assembler::RelativeOp::{Call, JumpIf};
 use assembler::Source::{Imm, Reg};
@@ -193,6 +193,45 @@ const WRITE_IMPORTS: &[(u32, &str)] = &[
 /// `UNWIND_INFO` for `WRITE_CODE`: `push rbp`, then `mov rbp, rsp` as the frame.
 pub const WRITE_UNWIND: [u8; 8] = [0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50];
 // END generated
+
+/// How Rattle code opens a frame on Win64, as `open_frame` in the baseline generator and its
+/// thunks do it, and the `UNWIND_INFO` for every function that starts so:
+///
+/// ```text
+/// lea rsp, [rsp - 8]    ALLOC_SMALL 8
+/// mov [rsp], rbp        SAVE_NONVOL rbp at [rsp + 0]
+/// mov rbp, rsp          SET_FPREG rbp, offset 0
+/// ```
+///
+/// A function's frame then lies above `rbp`: the saved `rbp` at `[rbp]` and the return address
+/// at `[rbp + 8]`, wherever its body moves `rsp`. The bytes come from the assembler, so they
+/// match what the generator emits. `tests/win64/shim/unwind.s` checks this `UNWIND_INFO` on
+/// Windows, with faults in a body and in the middle of a prologue.
+pub fn frames() -> (Vec<u8>, Vec<u8>) {
+    let lower = encoded(Lea(Rsp, Address { base: Rsp, offset: -8 }));
+    let save = encoded(Store(Width::Bits64, Address { base: Rsp, offset: 0 }, Rbp));
+    let set = encoded(Mov(Rbp, Reg(Rsp)));
+    let lowered = lower.len() as u8;
+    let saved = lowered + save.len() as u8;
+    let all = saved + set.len() as u8;
+
+    let mut prologue = lower;
+    prologue.extend_from_slice(&save);
+    prologue.extend_from_slice(&set);
+    let unwind = vec![
+        1, all, 4, 0x05,  // version 1, the prologue's size, 4 slots, frame register rbp
+        all, 0x03,        // SET_FPREG
+        saved, 0x54, 0, 0, // SAVE_NONVOL rbp, at [rsp + 0]
+        lowered, 0x02,    // ALLOC_SMALL 8
+    ];
+    (prologue, unwind)
+}
+
+fn encoded(instruction: Instruction) -> Vec<u8> {
+    let mut asm = Assembler::new();
+    asm.emit(instruction);
+    asm.finish_short().bytes().to_vec()
+}
 
 /// `call [rip + slot]`, through the function's slot in the IAT. The caller keeps `rsp` a multiple
 /// of 16, with 32 bytes of shadow space above it.

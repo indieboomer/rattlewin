@@ -111,11 +111,36 @@ The routine is written in assembly in `tests/win64/shim/write.s`. Its harness ca
 
 `tests/win64/hello.rt` uses `std::io::stdout_session()`, a bare `write` with no buffering or locks, and loops on short writes.
 
-Unwind (§5): only the start routine and `write` have `.pdata` for now. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
+**Epilogues read below rsp too.** A second audit, covering reads as well as writes, found that baseline `leave` (`call/results.rt`) is `lea rsp,[rbp+8]; mov rbp,[rbp]; ret`, which reads the saved rbp from below rsp, after rsp has passed it. The descriptor thunks (`thunks.rt`, `thunks/short.rt`) have their own copies of both the Linux `open_frame` and this `leave`. With Win64 frames all three now use:
+
+- open: `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`
+- leave: `mov rsp,rbp; mov rbp,[rsp]; lea rsp,[rsp+8]; ret`
+
+So nothing is ever stored or loaded below rsp. The thunks get the flag from the x64 `Scratch` they already receive. Rattle's `[rbp-8]`/`[rbp-16]` frame slots are fine (they lie above rsp once `lower_stack` runs), and `allocate`'s `lea rax,[rsp-1]` only computes an address.
+
+## Unwind data for Rattle frames
+
+Every baseline function starts with its prologue buffer (`function.rt`: `finish_before(&body)`), and that begins with `open_frame`. So with Win64 frames, every function and every thunk with a frame starts with the same 12 bytes. The PE linker (`Options.frames`) gives every code definition that starts with them a `RUNTIME_FUNCTION`, and all of these share one 12-byte `UNWIND_INFO`:
+
+| Code at | Unwind op |
+| ---: | --- |
+| 12 | `SET_FPREG rbp`, offset 0 |
+| 9 | `SAVE_NONVOL rbp` at `[rsp+0]` |
+| 5 | `ALLOC_SMALL 8` |
+
+`runtime::win64::frames()` builds the pattern and the offsets from the Rattle assembler's own encoding of the three instructions, so they can't drift from what the generator emits. Explicit entries (the start, `write`) take precedence. The entries are sorted by address.
+
+**Verified on Windows** (`tests/win64/shim/unwind.s`, built by `build.sh`). An outer function with an exception handler calls two frames that use exactly these bytes, and the inner one faults with `ud2`. The handler exits 42 only if the dispatcher reached it *and* the establisher frame it reports equals the outer function's real rsp.
+
+- PASS for a fault in the body, a fault right after the prologue's store, and a fault right after its first `lea`.
+- Removing the middle frame's `.pdata`, using a wrong `ALLOC_SMALL`, or dropping the frame register each make it fail with an unhandled 0xC000001D. That's also the code a failed unwind leaves, so an exit code alone can't show that unwinding works.
+- `llvm-readobj --unwind` decodes the table as intended.
+
+Without `.pdata`: jump-only thunks, which are leaves and leave rsp alone, and the table and byte routines. An exception inside one of the latter would unwind wrongly. The process would still end with its exception's code. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
 
 ## Next steps
 
 1. Bootstrap finishes → record the Linux control result (`bank`), the `sha256` of `build/rattle`, wall time and peak RSS.
 2. Rebuild the compiler from `/work/dev` (`./bootstrap.sh build/rattle`, ~45 min) and fix compile errors. Then `bazel build //library/std` and `tools/win64_lib.py` for the Win64 library set.
 3. Build `tests/win64/*.rt` for Win64, `hello.rt` included; check with `pecheck.py`, disassemble, run on Windows (`run-exits.ps1`, `run-hello.ps1`).
-4. Win64 prologue variant; `.pdata` for Rattle frames, or a documented refusal.
+4. In the built images, check that every Rattle function got `.pdata` (`pecheck.py` counts and parses them) and that no Linux-form prologue (`48 89 6c 24 f8`) remains.

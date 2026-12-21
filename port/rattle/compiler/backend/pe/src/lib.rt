@@ -69,9 +69,32 @@ pub struct Options {
     pub subsystem: Subsystem,
     pub stack_reserve: u64,
     pub stack_commit: u64,
-    /// `UNWIND_INFO` for these functions, in the order of their addresses. Each covers its
-    /// whole function.
+    /// `UNWIND_INFO` for these functions. Each covers its whole function.
     pub unwind: Vec<(Symbol, Vec<u8>)>,
+    /// `UNWIND_INFO` for all other code that opens its frame in one way.
+    pub frames: Option<Frames>,
+}
+
+/// Code whose bytes start with `prologue` gets `unwind`, which all of it shares.
+#[derive(Drop)]
+pub struct Frames {
+    pub prologue: Vec<u8>,
+    pub unwind: Vec<u8>,
+}
+
+/// A function that `.pdata` describes, and its `UNWIND_INFO`.
+#[derive(Clone, Copy)]
+struct Described {
+    place: Place,
+    info: Info,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Info {
+    /// The one at this index of `Options::unwind`.
+    Own(usize),
+    /// That of `Options::frames`.
+    Frame,
 }
 
 /// The executable, and a map of where each item went.
@@ -123,15 +146,24 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
     };
     let used = used_imports(objects, &places);
 
-    // `.rdata` ends with the import tables, then the unwind data, then `.pdata`.
+    // `.rdata` ends with the import tables, then each function's own `UNWIND_INFO`, then the
+    // one that frames share, then `.pdata`.
     let imports_at = align_up(sizes.rdata.size, 8);
     let imports_size = imports::tables(&used, 0).bytes.len() as u64;
+    let described = described(objects, options, &places)?;
     let unwind_at = align_up(imports_at + imports_size, 4);
-    let mut pdata_at = unwind_at;
+    let mut infos_at = Vec::new();
+    let mut frame_at = unwind_at;
     for (_, info) in &options.unwind {
-        pdata_at = align_up(pdata_at + info.len() as u64, 4);
+        infos_at.push(frame_at);
+        frame_at = align_up(frame_at + info.len() as u64, 4);
     }
-    sizes.rdata.size = pdata_at + RUNTIME_FUNCTION_BYTES * options.unwind.len() as u64;
+    let mut pdata_at = frame_at;
+    if let Some(frames) = &options.frames {
+        pdata_at = align_up(frame_at + frames.unwind.len() as u64, 4);
+    }
+    let pdata_size = RUNTIME_FUNCTION_BYTES * described.len() as u64;
+    sizes.rdata.size = pdata_at + pdata_size;
     sizes.rdata.align = sizes.rdata.align.max(8);
 
     let rvas = Rvas::new(&sizes)?;
@@ -209,7 +241,7 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
 
     let tables_end = imports_at as usize + tables.bytes.len();
     rdata[imports_at as usize..tables_end].copy_from_slice(&tables.bytes);
-    write_unwind(&mut rdata, options, &places, &rvas, unwind_at, pdata_at)?;
+    write_unwind(&mut rdata, options, &described, &rvas, &infos_at, frame_at, pdata_at)?;
 
     pointers.sort();
     let mut image = write::Image {
@@ -229,11 +261,9 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
         tables.descriptors_size as u32,
     );
     image.directories[IMAGE_DIRECTORY_ENTRY_IAT] = (imports_rva as u32, tables.iat_size as u32);
-    if !options.unwind.is_empty() {
-        image.directories[IMAGE_DIRECTORY_ENTRY_EXCEPTION] = (
-            (rvas.rdata + pdata_at) as u32,
-            (RUNTIME_FUNCTION_BYTES * options.unwind.len() as u64) as u32,
-        );
+    if !described.is_empty() {
+        image.directories[IMAGE_DIRECTORY_ENTRY_EXCEPTION] =
+            ((rvas.rdata + pdata_at) as u32, pdata_size as u32);
     }
     let file = write::write(&mut image, &rvas);
 
@@ -247,34 +277,80 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
     })
 }
 
-/// Fills in each function's `UNWIND_INFO` and its `RUNTIME_FUNCTION`.
+/// The functions that `.pdata` describes, in the order of their addresses: those that
+/// `options.unwind` names, and the other code that starts with the frames' prologue.
+fn described(
+    objects: &[Object],
+    options: &Options,
+    places: &HashMap<u128, Place>,
+) -> Result<Vec<Described>, Error> {
+    let mut all = Vec::new();
+    let mut own = HashMap::new();
+    for (index, (symbol, _)) in options.unwind.iter().enumerate() {
+        let place = match places.get(&symbol.key()) {
+            Some(place) if place.part == Part::Text && place.size > 0 => *place,
+            _ => return Err(Error::UnknownTarget(Name::new("unwind data"), *symbol)),
+        };
+        own.insert(symbol.key(), index);
+        all.push(Described { place, info: Info::Own(index) });
+    }
+    if let Some(frames) = &options.frames {
+        for object in objects {
+            for batch in object.batches() {
+                for definition in batch.definitions() {
+                    let key = definition.symbol().key();
+                    if own.contains_key(&key) {
+                        continue;
+                    }
+                    if let Contents::Code(code) = definition.contents() {
+                        if code.bytes().starts_with(&frames.prologue) {
+                            match places.get(&key) {
+                                Some(place) => all.push(Described { place: *place, info: Info::Frame }),
+                                None => return Err(Error::Malformed(definition.declaration().name().clone())),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    all.sort_by_key(|it| it.place.offset);
+    Ok(all)
+}
+
+/// Fills in the `UNWIND_INFO` and each function's `RUNTIME_FUNCTION`.
 fn write_unwind(
     rdata: &mut [u8],
     options: &Options,
-    places: &HashMap<u128, Place>,
+    described: &[Described],
     rvas: &Rvas,
-    unwind_at: u64,
+    infos_at: &[u64],
+    frame_at: u64,
     pdata_at: u64,
 ) -> Result<(), Error> {
-    let mut info_at = unwind_at;
+    for (index, (_, info)) in options.unwind.iter().enumerate() {
+        let start = infos_at[index] as usize;
+        rdata[start..start + info.len()].copy_from_slice(info);
+    }
+    if let Some(frames) = &options.frames {
+        let start = frame_at as usize;
+        rdata[start..start + frames.unwind.len()].copy_from_slice(&frames.unwind);
+    }
     let mut entry = pdata_at as usize;
     let mut last_end = 0u64;
-    for (symbol, info) in &options.unwind {
-        let place = match places.get(&symbol.key()) {
-            Some(place) if place.part == Part::Text => *place,
-            _ => return Err(Error::UnknownTarget(Name::new("unwind data"), *symbol)),
-        };
-        let begin = rvas.of(place);
-        if begin < last_end || place.size == 0 {
+    for it in described {
+        let begin = rvas.of(it.place);
+        if begin < last_end {
             return Err(Error::Malformed(Name::new("unwind data")));
         }
-        last_end = begin + place.size;
-        let start = info_at as usize;
-        rdata[start..start + info.len()].copy_from_slice(info);
+        last_end = begin + it.place.size;
+        let info_at = match it.info {
+            Info::Own(index) => infos_at[index],
+            Info::Frame => frame_at,
+        };
         set_u32(rdata, entry, begin as u32);
         set_u32(rdata, entry + 4, last_end as u32);
         set_u32(rdata, entry + 8, (rvas.rdata + info_at) as u32);
-        info_at = align_up(info_at + info.len() as u64, 4);
         entry += RUNTIME_FUNCTION_BYTES as usize;
     }
     Ok(())

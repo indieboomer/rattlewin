@@ -21,3 +21,13 @@ llvm-objdump -d --x86-asm-syntax=intel --disassemble-symbols=rattle_write "$out/
   > "$out/rattle_write.txt"
 llvm-objdump -r "$out/write.obj" | grep -A3 "RELOCATION RECORDS FOR \[.text\]" > "$out/relocs.txt" || true
 llvm-objdump -s -j .xdata "$out/write.obj" > "$out/xdata.txt"
+
+# The unwind check, one image per place where `inner` faults.
+for case in 1 2 3; do
+  { echo "CASE = $case"; cat "$here/unwind.s"; } > "$out/unwind$case.s"
+  clang --target=x86_64-pc-windows-msvc -c -o "$out/unwind$case.obj" "$out/unwind$case.s"
+  lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /nxcompat \
+    /highentropyva /largeaddressaware /incremental:no /Brepro "$out/kernel32.lib" \
+    /out:"$out/unwind$case.exe" "$out/unwind$case.obj"
+done
+llvm-objdump -d --x86-asm-syntax=intel --disassemble-symbols=middle,inner "$out/unwind2.obj" > "$out/unwind-frames.txt"

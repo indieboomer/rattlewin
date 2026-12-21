@@ -411,8 +411,15 @@ pub fn link_program_win64(
         stack_reserve: stack,
         stack_commit: stack,
         unwind: runtime::win64::unwind(&calls),
+        frames: Some(win64_frames()),
     };
     let linked = pe::link(&objects, &options);
     std::mem::forget(objects);
     linked.map_err(|error| Win64Error::Pe(error))
+}
+
+/// The prologue of a Win64 frame, which the linker describes in `.pdata`.
+fn win64_frames() -> pe::Frames {
+    let (prologue, unwind) = runtime::win64::frames();
+    pe::Frames { prologue, unwind }
 }
