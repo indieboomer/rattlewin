@@ -399,8 +399,10 @@ pub fn link_program_win64(
         Err(error) => return Err(Win64Error::Build(error)),
     };
     let reserve = tables::stack_reserve();
-    // A system call that some code wants has no routine yet, so the link names it as unknown.
-    objects.push(runtime::win64::object(declare_main(main_crate), &fills, config, stack, reserve));
+    // A system call that the runtime has no routine for stays undefined, and the link names it.
+    let calls = system_calls::in_objects(&objects, pool);
+    let main = declare_main(main_crate);
+    objects.push(runtime::win64::object(main, &calls, &fills, config, stack, reserve));
     objects.push(tables::object(limits));
     objects.push(byte_routines());
 
@@ -408,10 +410,7 @@ pub fn link_program_win64(
         subsystem: pe::Subsystem::Console,
         stack_reserve: stack,
         stack_commit: stack,
-        unwind: vec![(
-            Symbol::Runtime(Runtime::Start),
-            runtime::win64::START_UNWIND.to_vec(),
-        )],
+        unwind: runtime::win64::unwind(&calls),
     };
     let linked = pe::link(&objects, &options);
     std::mem::forget(objects);

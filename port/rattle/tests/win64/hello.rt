@@ -1,0 +1,27 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! B02: writes exactly "Rattle Win64\r\n" to standard output and exits 0. It writes again after
+//! a short write, and exits 1 if a write fails or writes nothing.
+
+use std::io;
+
+const MESSAGE: &[u8] = b"Rattle Win64\r\n";
+
+fn main() -> u8
+    always io { specs.Kept specs.Anything io.log }
+{
+    let mut out = io::stdout_session();
+    let mut written = 0;
+    while written < MESSAGE.len() {
+        match out.write(&MESSAGE[written..]) {
+            Ok(0) | Err(_) => {
+                out.end();
+                return 1;
+            }
+            Ok(count) => written += count,
+        }
+    }
+    out.end();
+    0
+}

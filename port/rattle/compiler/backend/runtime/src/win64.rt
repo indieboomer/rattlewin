@@ -10,24 +10,27 @@
 //! (`gs:[0x10]`) must be at least the stack's size. Rattle's limit lies `MARGIN` above
 //! `StackLimit` plus the usual reserve, so a call into Windows from a routine has room below.
 //!
-//! Nothing here reads arguments, the environment or thread locals, and there are no system calls
-//! yet. A link that wants one fails with the call's name.
+//! Nothing here reads arguments, the environment or thread locals. Of the system calls only
+//! `write` has a routine, and only a program that makes it gets one. A link that wants another
+//! fails with the call's name.
 //!
 //! | Routine   | On Windows                                                                   |
 //! |-----------|------------------------------------------------------------------------------|
 //! | Overflow  | `int3`: the process ends with STATUS_BREAKPOINT, 0x80000003                   |
 //! | Panic     | `ud2`: the process ends with STATUS_ILLEGAL_INSTRUCTION, 0xC000001D           |
+//! | write     | `WriteFile` to `GetStdHandle` of file 1 or 2; see `WRITE_CODE`                |
 //!
 //! No theorem covers this runtime.
 
 use crate::thread::record_settings;
-use crate::{Fills, RuntimeConfig, breakpoint, routine, settings, table_bytes, ud2};
+use crate::{Calls, Fills, RuntimeConfig, breakpoint, routine, settings, table_bytes, ud2};
 use assembler::AluOp::{Cmp, Sub};
 use assembler::Instruction::{Alu, Lea, Mov, MovAbs, ZeroExtend};
 use assembler::Register::{R8, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdx, Rsp};
 use assembler::RelativeOp::{Call, JumpIf};
 use assembler::Source::{Imm, Reg};
 use assembler::{Address, Assembler, Condition, Width};
+use base::ItemId;
 use object::{Code, Declaration, Field, Object, Relocation, Runtime, Symbol, foreign_id};
 
 /// Room below Rattle's stack limit for Windows' own frames, such as those of a system call or
@@ -44,17 +47,19 @@ const START_FRAME: i32 = 40;
 /// `UNWIND_INFO` version 1 for the start: a 4-byte prologue that allocates 40 bytes.
 pub const START_UNWIND: [u8; 8] = [1, 4, 1, 0, 4, 0x42, 0, 0];
 
-/// The start and the routines. `START_UNWIND` describes the start. Each stack keeps `reserve`
-/// bytes below its limit, and the main thread's has `stack` bytes, which must all be committed.
+/// The start and the routines, with one for each system call in `calls` that Windows can do.
+/// `unwind` describes them. Each stack keeps `reserve` bytes below its limit, and the main
+/// thread's has `stack` bytes, which must all be committed.
 pub fn object(
     main: Declaration,
+    calls: &Calls,
     fills: &Fills,
     defaults: RuntimeConfig,
     stack: u64,
     reserve: u32,
 ) -> Object {
     let tables = table_bytes(defaults.table_space());
-    let definitions = vec![
+    let mut definitions = vec![
         routine(
             Runtime::Start,
             "_start",
@@ -64,6 +69,9 @@ pub fn object(
         routine(Runtime::Panic, "_panic", ud2()),
         settings(tables),
     ];
+    if wants_write(calls) {
+        definitions.push(routine(write_symbol(), "_write", write_code()));
+    }
     let mut imports = fills.imports.clone();
     imports.push(main);
     Object::new(definitions, imports)
@@ -110,6 +118,81 @@ fn start(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: i32) -> 
     asm.append(&Code::new(vec![0xcc], Vec::new())); // ExitProcess doesn't return.
     asm.finish_short()
 }
+
+/// `UNWIND_INFO` for each routine of `object(.., calls, ..)` that has a frame: the start's and,
+/// if there is one, the `write` routine's.
+pub fn unwind(calls: &Calls) -> Vec<(Symbol, Vec<u8>)> {
+    let mut unwind = vec![(Symbol::Runtime(Runtime::Start), START_UNWIND.to_vec())];
+    if wants_write(calls) {
+        unwind.push((Symbol::Runtime(write_symbol()), WRITE_UNWIND.to_vec()));
+    }
+    unwind
+}
+
+fn wants_write(calls: &Calls) -> bool {
+    calls.has(ItemId::root("write"))
+}
+
+fn write_symbol() -> Runtime {
+    Runtime::SystemCall(ItemId::root("write"))
+}
+
+fn write_code() -> Code {
+    let mut relocations = Vec::new();
+    for import in WRITE_IMPORTS {
+        let symbol = Symbol::Static(foreign_id(import.1));
+        relocations.push(Relocation::new(import.0, Field::Near, symbol));
+    }
+    Code::new(WRITE_CODE.to_vec(), relocations)
+}
+
+/// The routine of the `write` system call, which code reaches as it would on Linux: `edi` the
+/// file (the upper half of `rdi` may be dirty), `rsi` the bytes, `rdx` their number, and `rsp`
+/// of any alignment. It answers in `rax` the number written, which may be short, as Linux's
+/// may, or `-EBADF` for a file other than 1 and 2, or `-EIO` if Windows fails. It keeps every
+/// register that `syscall` keeps: it changes only `rax`, `rcx`, `r11` and the flags, so it saves
+/// `rdx`, `r8`-`r10` and `xmm0`-`xmm5`, which Windows may change.
+///
+/// ```text
+/// push rbp; mov rbp, rsp; and rsp, -16; sub rsp, 176   ; 32 shadow, arg 5, written, saves
+/// save xmm0-5, rdx, r8-r10
+/// ecx = -11 if edi == 1, -12 if edi == 2, else rax = -EBADF and return
+/// rax = GetStdHandle(ecx); rax = -EIO and return if it is 0 or -1
+/// WriteFile(rax, rsi, min(rdx, 0x7FFFF000), &written, 0); rax = written, or -EIO if it failed
+/// restore; lea rsp, [rbp]; pop rbp; ret
+/// ```
+///
+/// The bytes are those of `tests/win64/shim/write.s`, whose harness checks this on Windows.
+// BEGIN generated by tests/win64/shim/gen_rt.py
+const WRITE_CODE: [u8; 262] = [
+    0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00, 0x0f,
+    0x29, 0x44, 0x24, 0x30, 0x0f, 0x29, 0x4c, 0x24, 0x40, 0x0f, 0x29, 0x54, 0x24, 0x50, 0x0f, 0x29,
+    0x5c, 0x24, 0x60, 0x0f, 0x29, 0x64, 0x24, 0x70, 0x0f, 0x29, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
+    0x48, 0x89, 0x94, 0x24, 0x90, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00,
+    0x4c, 0x89, 0x8c, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x94, 0x24, 0xa8, 0x00, 0x00, 0x00,
+    0xb9, 0xf5, 0xff, 0xff, 0xff, 0x83, 0xff, 0x01, 0x74, 0x0a, 0xb9, 0xf4, 0xff, 0xff, 0xff, 0x83,
+    0xff, 0x02, 0x75, 0x4b, 0xff, 0x15, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x48, 0x01, 0x48, 0x83,
+    0xf9, 0x01, 0x76, 0x44, 0x48, 0x89, 0xc1, 0x48, 0x89, 0xf2, 0x41, 0xb8, 0x00, 0xf0, 0xff, 0x7f,
+    0x4c, 0x39, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x4c, 0x0f, 0x42, 0x84, 0x24, 0x90, 0x00, 0x00,
+    0x00, 0x4c, 0x8d, 0x4c, 0x24, 0x28, 0x48, 0xc7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00, 0xff,
+    0x15, 0x00, 0x00, 0x00, 0x00, 0x85, 0xc0, 0x74, 0x0f, 0x8b, 0x44, 0x24, 0x28, 0xeb, 0x10, 0x48,
+    0xc7, 0xc0, 0xf7, 0xff, 0xff, 0xff, 0xeb, 0x07, 0x48, 0xc7, 0xc0, 0xfb, 0xff, 0xff, 0xff, 0x0f,
+    0x28, 0x44, 0x24, 0x30, 0x0f, 0x28, 0x4c, 0x24, 0x40, 0x0f, 0x28, 0x54, 0x24, 0x50, 0x0f, 0x28,
+    0x5c, 0x24, 0x60, 0x0f, 0x28, 0x64, 0x24, 0x70, 0x0f, 0x28, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
+    0x48, 0x8b, 0x94, 0x24, 0x90, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00,
+    0x4c, 0x8b, 0x8c, 0x24, 0xa0, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x94, 0x24, 0xa8, 0x00, 0x00, 0x00,
+    0x48, 0x8d, 0x65, 0x00, 0x5d, 0xc3,
+];
+
+/// Where `WRITE_CODE` calls through the IAT: a `disp32` and the function.
+const WRITE_IMPORTS: &[(u32, &str)] = &[
+    (0x66, "GetStdHandle"),
+    (0xa1, "WriteFile"),
+];
+
+/// `UNWIND_INFO` for `WRITE_CODE`: `push rbp`, then `mov rbp, rsp` as the frame.
+pub const WRITE_UNWIND: [u8; 8] = [0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50];
+// END generated
 
 /// `call [rip + slot]`, through the function's slot in the IAT. The caller keeps `rsp` a multiple
 /// of 16, with 32 bytes of shadow space above it.

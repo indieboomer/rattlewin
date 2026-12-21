@@ -7,7 +7,7 @@ Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
 | Build host + upstream bootstrap | **Running** (Docker, see below) |
 | M0 — standalone loader test | **Done, verified on Windows 10 x64** |
 | M1 — real Rattle `main` → PE32+ | **Drafted, not yet compiled** (waiting on the bootstrap) |
-| M2 — stdout, data, pages | Not started |
+| M2 — stdout, data, pages | `write` routine **verified on Windows** as a standalone harness, ported into the runtime (uncompiled); `hello.rt` written. Pages not started |
 | `-Oz`, benchmarks B01–B05 | C baselines for B01/B02 measured: C_min = 1024 B each ([bench/size/SIZE_REPORT.md](bench/size/SIZE_REPORT.md)) |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
@@ -88,11 +88,32 @@ Red-zone audit (§5). Below-RSP accesses in the backend are `baseline/src/prolog
 
 Open: the library crates (`core` …) are prebuilt by Bazel for Linux, so any of their code a Win64 program reaches still has Linux frames. Win64 needs its own `core` objects (`object --target`), or the link must refuse Linux-built objects.
 
-Unwind (§5): only the start routine has `.pdata` for now. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
+## M2: the `write` system call
+
+Rattle code reaches a system call by calling `Runtime::SystemCall(id)` with Linux's registers. On Linux that routine is `mov r10, rcx; syscall; ret`. The Win64 routine does the same job through Windows:
+
+- The routine is defined only when the loaded objects want `write` (`system_calls::in_objects`), so B01 doesn't pay for it.
+- It works from any `rsp` alignment: `push rbp; mov rbp, rsp; and rsp, -16`, with 32 bytes of shadow space.
+- File 1 maps to `GetStdHandle(-11)`, file 2 to `GetStdHandle(-12)`. Any other file gets `-EBADF`. A NULL or invalid handle, or a failed `WriteFile`, gets `-EIO`. Otherwise it returns the bytes written, which may be short. It writes at most 0x7FFFF000 bytes, as Linux does. The fd is compared as 32 bits, since callers may leave the upper half dirty.
+- It keeps everything `syscall` keeps (all but rax, rcx, r11 and flags), so it saves rdx, r8–r10 and xmm0–5, which Windows may change. The optimizing code generator may rely on this.
+- `.pdata`: PUSH_NONVOL rbp, SET_FPREG rbp. The epilogue is `lea rsp,[rbp]; pop rbp; ret`, a form the unwinder recognizes.
+
+The routine is written in assembly in `tests/win64/shim/write.s`. Its harness calls it the way Rattle code does and runs on Windows (`build.sh`, then `run-hello.ps1`). Results:
+
+- **PASS**: exact bytes on a redirected stdout, and also on the console.
+- **Cases covered**: both rsp alignments, a dirty `rdi`, a zero-length stderr write, and fd 7 returning −9.
+- **Registers**: all sentinel registers and xmm0–5 are preserved.
+- **Mutation tests**: dropping the r8 restore, the stack alignment, or the 32-bit fd compare each makes the harness fail.
+
+`tests/win64/shim/gen_rt.py` turns the assembled object into the constant in `runtime/src/win64.rt`. Its `--check` mode confirms that the runtime holds those exact bytes, relocations and `UNWIND_INFO` (Clang's `.xdata` agrees with the hand-computed `01 04 02 05 04 03 01 50`).
+
+`tests/win64/hello.rt` uses `std::io::stdout_session()`, a bare `write` with no buffering or locks, and loops on short writes.
+
+Unwind (§5): only the start routine and `write` have `.pdata` for now. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
 
 ## Next steps
 
 1. Bootstrap finishes → record the Linux control result (`bank`), the `sha256` of `build/rattle`, wall time and peak RSS.
 2. Rebuild the compiler from `/work/dev` (`./bootstrap.sh build/rattle`, ~45 min) and fix compile errors.
-3. Build `tests/win64/*.rt` for Win64; check with `pecheck.py`, disassemble, run on Windows.
+3. Build `tests/win64/*.rt` for Win64, `hello.rt` included; check with `pecheck.py`, disassemble, run on Windows (`run-exits.ps1`, `run-hello.ps1`).
 4. Win64 prologue variant; `.pdata` for Rattle frames, or a documented refusal.
