@@ -1,6 +1,6 @@
 # Size report
 
-Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle has a first, unoptimized B01 result.**
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle has first, unoptimized B01 and B02 results.**
 
 ## C_min so far
 
@@ -37,7 +37,7 @@ The short-tail layout keeps NX, ASLR, unwind data and imports. It breaks only th
 
 | benchmark | Rattle profile | bytes | C_min | ratio | Windows 10 |
 | --- | --- | ---: | ---: | ---: | --- |
-| B01 (`tests/win64/exit42.rt`) | `--unproved --baseline`, no size work | 38400 | 1024 | 37.5× | exit 42, PASS |
-| B02 (`tests/win64/hello.rt`) | — | blocked | 1024 | — | `std::io` needs thread locals on Win64 |
+| B01 (`tests/win64/exit42.rt`) | `--unproved --baseline`, no size work | 38912 | 1024 | 38.0× | exit 42, PASS |
+| B02 (`tests/win64/hello.rt`) | `--unproved --baseline`, no size work, via `std::io` | 139776 | 1024 | 136.5× | exact bytes, exit 0, PASS |
 
-This is the M1 baseline, not a `-Oz` result. About 32 KB of the 38 KB is the runtime's `_table_*` routines, linked whether used or not. Removing them is the first `-Oz` step.
+These are M1/M2 baselines, not `-Oz` results. B02 goes through `std::io` and the heap, which a minimal program wouldn't need. About 32 KB of the 38 KB is the runtime's `_table_*` routines, linked whether used or not. Removing them is the first `-Oz` step.

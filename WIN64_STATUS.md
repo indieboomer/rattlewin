@@ -7,7 +7,7 @@ Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
 | Build host + upstream bootstrap | **Done**: 4:20:57 wall, 7.3 GB peak RSS, stages 4 = 5, `build/rattle` sha256 `f33002fb…47e0` |
 | M0 — standalone loader test | **Done, verified on Windows 10 x64** |
 | M1 — real Rattle `main` → PE32+ | **Done, verified on Windows 10 x64**: exit0/42/255, compute → 56, overflow → 0x80000003 |
-| M2 — stdout, data, pages | `write` routine **verified on Windows** as a standalone harness and compiled into the runtime. `hello.rt` **blocked**: `std::io` reaches a thread local (`os::thread_local::REGISTERED`), which the Win64 target doesn't support yet. Pages not started |
+| M2 — stdout, data, pages | **`hello.rt` verified on Windows 10 x64**: exact bytes `Rattle Win64\r\n` to a pipe and to the console, exit 0. Pages via `VirtualAlloc`/`VirtualFree`; thread locals as the one thread's zeroed data |
 | `-Oz`, benchmarks B01–B05 | C baselines for B01/B02 measured: C_min = 1024 B each ([bench/size/SIZE_REPORT.md](bench/size/SIZE_REPORT.md)) |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
@@ -159,8 +159,29 @@ Tests, each `rattle build --unproved --baseline --target x86_64-windows-nocrt` w
 - Size: about 32 KB of the 38 KB is the runtime's `_table_0` … `_table_N` routines, linked into every program whether used or not. That is the first target for `-Oz`.
 - Linux control: `bank` built by the same compiler (Linux target) prints the expected ledger and exits 0.
 
+## M2 results (2026-12-21)
+
+Three compiler rebuilds after M1 (each `./bootstrap.sh <previous build/rattle>`, about 25 min, stages 4 = 5):
+
+1. **Thread locals.** `std::io` reaches `os::thread_local::REGISTERED`. Code finds a thread local at its symbol plus `r14`, and the Win64 start sets `r14 = 0`, so the one thread's copies are the image's own. The PE linker now places `Contents::ThreadLocal` as zeroed `.data`.
+2. **Pages.** `heap` calls `Runtime::MapPages`. `tests/win64/shim/pages.s` holds `MapPages` (`VirtualAlloc`, `MEM_COMMIT | MEM_RESERVE`, `PAGE_READWRITE`, size 0 → 1) and `UnmapPages` (`VirtualFree(start, 0, MEM_RELEASE)`, size 0 → nothing; the heap only unmaps whole mappings). Both save `rdx`, `r8`–`r10`, `xmm0`–`xmm5` and align `rsp`, as `write` does, with the same `UNWIND_INFO`. The harness checks zeroed, writable, committed and then freed pages (`VirtualQuery`), a page for size 0, null for an impossible size, and every preserved register. Mutants caught: `MEM_DECOMMIT` (check 58), lost `r10` (25), no alignment (0xC0000005). `gen_rt.py OBJ ROUTINE PREFIX [--check RT]` now emits one marked block per routine.
+3. **One-thread routines.** `RemapPages` and `Spawn` answer 0 (null, "refused"), `Wait` and `Wake` return at once, `IgnoreAction` keeps Linux's bytes. All within the Linux contracts.
+
+Compiler sha256 `44e0f802…92be6`. All tests rebuilt and run on Windows 10 x64:
+
+| test | bytes | `.pdata` | result | sha256 prefix |
+| --- | ---: | ---: | --- | --- |
+| exit0 | 38912 | 4 | 0 PASS | 858641d1d4f99209 |
+| exit42 | 38912 | 4 | 42 PASS | b1bb0ff44c5417d3 |
+| exit255 | 38912 | 4 | 255 PASS | ed30bed5c0861107 |
+| compute | 39936 | 9 | 56 PASS | 59b5f3500cb6fc57 |
+| overflow | 38912 | 5 | 0x80000003 PASS | 913abf31f879d7e8 |
+| hello | 139776 | 332 | `Rattle Win64\r\n`, exit 0 PASS (`run-hello.ps1`, and on the console) | 9e24d6bf4fa2d41a |
+
+`pecheck.py` OK for all; no Linux-form prologue. The exits grew by 512 B: every image now links the page routines and imports `VirtualAlloc`/`VirtualFree`, used or not. Not yet checked: that each of `hello`'s framed functions has its `.pdata` entry (332 entries; the map lists 1127 `.text` items, many of them zero-sized labels and frameless table routines).
+
 ## Next steps
 
-1. Thread locals on Win64 (needed by `std::io`, so by `hello.rt`/B02): a TLS slot via the PE TLS directory or `TlsAlloc`, or a single-thread lowering to a plain static for the no-CRT target.
-2. Then build and run `hello.rt` (`run-hello.ps1`), and fill in the Rattle B02 row.
-3. M2 pages (`VirtualAlloc`), then `-Oz`: drop unused `_table_*` routines and the 256 MiB `_settings` reservation's cost, then B03–B05.
+1. Check `.pdata` coverage in `hello.exe` function by function (a `pecheck.py` mode that disassembles each map item's first bytes).
+2. `-Oz`: link only the runtime routines and `_table_*` routines that are referenced (B01 is 38912 B, of which ~32 KB is unused tables), then measure B01/B02 again.
+3. B03–B05.

@@ -10,22 +10,30 @@
 //! (`gs:[0x10]`) must be at least the stack's size. Rattle's limit lies `MARGIN` above
 //! `StackLimit` plus the usual reserve, so a call into Windows from a routine has room below.
 //!
-//! Nothing here reads arguments, the environment or thread locals. Of the system calls only
-//! `write` has a routine, and only a program that makes it gets one. A link that wants another
-//! fails with the call's name.
+//! Nothing here reads arguments or the environment. The image has one thread, whose thread
+//! locals are the image's own (`r14` is 0). Of the system calls only `write` has a routine, and
+//! only a program that makes it gets one. A link that wants another fails with the call's name.
 //!
 //! | Routine   | On Windows                                                                   |
 //! |-----------|------------------------------------------------------------------------------|
 //! | Overflow  | `int3`: the process ends with STATUS_BREAKPOINT, 0x80000003                   |
 //! | Panic     | `ud2`: the process ends with STATUS_ILLEGAL_INSTRUCTION, 0xC000001D           |
 //! | write     | `WriteFile` to `GetStdHandle` of file 1 or 2; see `WRITE_CODE`                |
+//! | MapPages  | `VirtualAlloc`, committed read-write; see `MAP_CODE`                          |
+//! | UnmapPages| `VirtualFree` with `MEM_RELEASE`; see `UNMAP_CODE`                            |
+//! | RemapPages| null, so the heap maps anew and copies                                        |
+//! | Spawn     | false: one thread only                                                       |
+//! | Wait, Wake| return at once: with one thread there is nothing to wait for or wake          |
+//! | IgnoreAction | the Linux `sigaction` bytes, which nothing on Windows reads                |
 //!
 //! No theorem covers this runtime.
 
 use crate::thread::record_settings;
-use crate::{Calls, Fills, RuntimeConfig, breakpoint, routine, settings, table_bytes, ud2};
+use crate::{
+    Calls, Fills, RuntimeConfig, breakpoint, ignore_action, routine, settings, table_bytes, ud2,
+};
 use assembler::AluOp::{Cmp, Sub};
-use assembler::Instruction::{self, Alu, Lea, Mov, MovAbs, Store, ZeroExtend};
+use assembler::Instruction::{self, Alu, Lea, Mov, MovAbs, Ret, Store, ZeroExtend};
 use assembler::Register::{R8, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdx, Rsp};
 use assembler::RelativeOp::{Call, JumpIf};
 use assembler::Source::{Imm, Reg};
@@ -67,10 +75,17 @@ pub fn object(
         ),
         routine(Runtime::Overflow, "_overflow", breakpoint()),
         routine(Runtime::Panic, "_panic", ud2()),
+        routine(Runtime::MapPages, "_map_pages", imported(&MAP_CODE, MAP_IMPORTS)),
+        routine(Runtime::UnmapPages, "_unmap_pages", imported(&UNMAP_CODE, UNMAP_IMPORTS)),
+        routine(Runtime::RemapPages, "_remap_pages", null()),
+        routine(Runtime::Spawn, "_spawn", null()),
+        routine(Runtime::Wait, "_wait", returns()),
+        routine(Runtime::Wake, "_wake", returns()),
+        routine(Runtime::IgnoreAction, "_ignore_action", ignore_action()),
         settings(tables),
     ];
     if wants_write(calls) {
-        definitions.push(routine(write_symbol(), "_write", write_code()));
+        definitions.push(routine(write_symbol(), "_write", imported(&WRITE_CODE, WRITE_IMPORTS)));
     }
     let mut imports = fills.imports.clone();
     imports.push(main);
@@ -119,10 +134,14 @@ fn start(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: i32) -> 
     asm.finish_short()
 }
 
-/// `UNWIND_INFO` for each routine of `object(.., calls, ..)` that has a frame: the start's and,
-/// if there is one, the `write` routine's.
+/// `UNWIND_INFO` for each routine of `object(.., calls, ..)` that has a frame: the start's, the
+/// page routines' and, if there is one, the `write` routine's.
 pub fn unwind(calls: &Calls) -> Vec<(Symbol, Vec<u8>)> {
-    let mut unwind = vec![(Symbol::Runtime(Runtime::Start), START_UNWIND.to_vec())];
+    let mut unwind = vec![
+        (Symbol::Runtime(Runtime::Start), START_UNWIND.to_vec()),
+        (Symbol::Runtime(Runtime::MapPages), MAP_UNWIND.to_vec()),
+        (Symbol::Runtime(Runtime::UnmapPages), UNMAP_UNWIND.to_vec()),
+    ];
     if wants_write(calls) {
         unwind.push((Symbol::Runtime(write_symbol()), WRITE_UNWIND.to_vec()));
     }
@@ -137,13 +156,31 @@ fn write_symbol() -> Runtime {
     Runtime::SystemCall(ItemId::root("write"))
 }
 
-fn write_code() -> Code {
+/// A routine from `tests/win64/shim`, with a relocation for each call through the IAT.
+fn imported(bytes: &[u8], imports: &[(u32, &str)]) -> Code {
     let mut relocations = Vec::new();
-    for import in WRITE_IMPORTS {
+    for import in imports {
         let symbol = Symbol::Static(foreign_id(import.1));
         relocations.push(Relocation::new(import.0, Field::Near, symbol));
     }
-    Code::new(WRITE_CODE.to_vec(), relocations)
+    Code::new(bytes.to_vec(), relocations)
+}
+
+/// Answers 0. As `RemapPages`, null, which the contract allows, so a growing block is mapped anew
+/// and copied. As `Spawn`, false: the image has one thread, so it refuses as Linux may.
+fn null() -> Code {
+    let mut asm = Assembler::new();
+    asm.emit(Mov(Rax, Imm(0)));
+    asm.emit(Ret);
+    asm.finish_short()
+}
+
+/// Does nothing. As `Wait`, a wait that ends early, which the contract allows; with one thread
+/// no other could wake it. As `Wake`, there is no other thread to wake.
+fn returns() -> Code {
+    let mut asm = Assembler::new();
+    asm.emit(Ret);
+    asm.finish_short()
 }
 
 /// The routine of the `write` system call, which code reaches as it would on Linux: `edi` the
@@ -163,7 +200,7 @@ fn write_code() -> Code {
 /// ```
 ///
 /// The bytes are those of `tests/win64/shim/write.s`, whose harness checks this on Windows.
-// BEGIN generated by tests/win64/shim/gen_rt.py
+// BEGIN generated by tests/win64/shim/gen_rt.py: rattle_write
 const WRITE_CODE: [u8; 262] = [
     0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00, 0x0f,
     0x29, 0x44, 0x24, 0x30, 0x0f, 0x29, 0x4c, 0x24, 0x40, 0x0f, 0x29, 0x54, 0x24, 0x50, 0x0f, 0x29,
@@ -192,7 +229,64 @@ const WRITE_IMPORTS: &[(u32, &str)] = &[
 
 /// `UNWIND_INFO` for `WRITE_CODE`: `push rbp`, then `mov rbp, rsp` as the frame.
 pub const WRITE_UNWIND: [u8; 8] = [0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50];
-// END generated
+// END generated: rattle_write
+
+/// The page routines, which code reaches as it would on Linux, with `rsp` of any alignment.
+/// `MapPages` is `fn(size) -> *mut u8`: `VirtualAlloc(0, max(size, 1), MEM_COMMIT |
+/// MEM_RESERVE, PAGE_READWRITE)`, zeroed pages or null. `UnmapPages` is `fn(start, size)`:
+/// `VirtualFree(start, 0, MEM_RELEASE)` unless `size` is 0. The heap only unmaps whole mappings,
+/// which `MEM_RELEASE` needs. Each keeps every register but `rax`, `rcx`, `r11` and the flags,
+/// as `WRITE_CODE` does, with the same frame.
+///
+/// The bytes are those of `tests/win64/shim/pages.s`, whose harness checks this on Windows.
+// BEGIN generated by tests/win64/shim/gen_rt.py: rattle_map_pages
+const MAP_CODE: [u8; 178] = [
+    0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x0f,
+    0x29, 0x44, 0x24, 0x20, 0x0f, 0x29, 0x4c, 0x24, 0x30, 0x0f, 0x29, 0x54, 0x24, 0x40, 0x0f, 0x29,
+    0x5c, 0x24, 0x50, 0x0f, 0x29, 0x64, 0x24, 0x60, 0x0f, 0x29, 0x6c, 0x24, 0x70, 0x48, 0x89, 0x94,
+    0x24, 0x80, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x84, 0x24, 0x88, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x8c,
+    0x24, 0x90, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x94, 0x24, 0x98, 0x00, 0x00, 0x00, 0x31, 0xc9, 0x48,
+    0x89, 0xfa, 0x48, 0x85, 0xd2, 0x75, 0x05, 0xba, 0x01, 0x00, 0x00, 0x00, 0x41, 0xb8, 0x00, 0x30,
+    0x00, 0x00, 0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, 0xff, 0x15, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x28,
+    0x44, 0x24, 0x20, 0x0f, 0x28, 0x4c, 0x24, 0x30, 0x0f, 0x28, 0x54, 0x24, 0x40, 0x0f, 0x28, 0x5c,
+    0x24, 0x50, 0x0f, 0x28, 0x64, 0x24, 0x60, 0x0f, 0x28, 0x6c, 0x24, 0x70, 0x48, 0x8b, 0x94, 0x24,
+    0x80, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x84, 0x24, 0x88, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x8c, 0x24,
+    0x90, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x94, 0x24, 0x98, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x65, 0x00,
+    0x5d, 0xc3,
+];
+
+/// Where `MAP_CODE` calls through the IAT: a `disp32` and the function.
+const MAP_IMPORTS: &[(u32, &str)] = &[
+    (0x6a, "VirtualAlloc"),
+];
+
+/// `UNWIND_INFO` for `MAP_CODE`: `push rbp`, then `mov rbp, rsp` as the frame.
+pub const MAP_UNWIND: [u8; 8] = [0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50];
+// END generated: rattle_map_pages
+
+// BEGIN generated by tests/win64/shim/gen_rt.py: rattle_unmap_pages
+const UNMAP_CODE: [u8; 167] = [
+    0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x0f,
+    0x29, 0x44, 0x24, 0x20, 0x0f, 0x29, 0x4c, 0x24, 0x30, 0x0f, 0x29, 0x54, 0x24, 0x40, 0x0f, 0x29,
+    0x5c, 0x24, 0x50, 0x0f, 0x29, 0x64, 0x24, 0x60, 0x0f, 0x29, 0x6c, 0x24, 0x70, 0x48, 0x89, 0x94,
+    0x24, 0x80, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x84, 0x24, 0x88, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x8c,
+    0x24, 0x90, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x94, 0x24, 0x98, 0x00, 0x00, 0x00, 0x48, 0x85, 0xf6,
+    0x74, 0x11, 0x48, 0x89, 0xf9, 0x31, 0xd2, 0x41, 0xb8, 0x00, 0x80, 0x00, 0x00, 0xff, 0x15, 0x00,
+    0x00, 0x00, 0x00, 0x0f, 0x28, 0x44, 0x24, 0x20, 0x0f, 0x28, 0x4c, 0x24, 0x30, 0x0f, 0x28, 0x54,
+    0x24, 0x40, 0x0f, 0x28, 0x5c, 0x24, 0x50, 0x0f, 0x28, 0x64, 0x24, 0x60, 0x0f, 0x28, 0x6c, 0x24,
+    0x70, 0x48, 0x8b, 0x94, 0x24, 0x80, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x84, 0x24, 0x88, 0x00, 0x00,
+    0x00, 0x4c, 0x8b, 0x8c, 0x24, 0x90, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x94, 0x24, 0x98, 0x00, 0x00,
+    0x00, 0x48, 0x8d, 0x65, 0x00, 0x5d, 0xc3,
+];
+
+/// Where `UNMAP_CODE` calls through the IAT: a `disp32` and the function.
+const UNMAP_IMPORTS: &[(u32, &str)] = &[
+    (0x5f, "VirtualFree"),
+];
+
+/// `UNWIND_INFO` for `UNMAP_CODE`: `push rbp`, then `mov rbp, rsp` as the frame.
+pub const UNMAP_UNWIND: [u8; 8] = [0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50];
+// END generated: rattle_unmap_pages
 
 /// How Rattle code opens a frame on Win64, as `open_frame` in the baseline generator and its
 /// thunks do it, and the `UNWIND_INFO` for every function that starts so:

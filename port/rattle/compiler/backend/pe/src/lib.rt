@@ -49,7 +49,8 @@ pub enum Error {
     BadAlignment(Name),
     /// This item's relocations or pointers lie outside it.
     Malformed(Name),
-    /// This item is a thread local, which Win64 doesn't support yet.
+    /// This item is a thread local, which Win64 doesn't support yet. No longer returned: the one
+    /// thread's copies are zeroed data.
     ThreadLocal(Name),
     /// No object defines `Runtime::Start` as code.
     NoStart,
@@ -437,7 +438,9 @@ fn part_of(contents: &Contents) -> Option<Part> {
         Contents::Variable(_) => Some(Part::Data),
         Contents::Zeroed(_, _) => Some(Part::Zeros),
         Contents::Cache(_, _) => Some(Part::Cache),
-        Contents::ThreadLocal(_, _) => None,
+        // The image has one thread, whose `r14` is 0, so its copy of each thread local is the
+        // image's own, which starts zeroed.
+        Contents::ThreadLocal(_, _) => Some(Part::Zeros),
     }
 }
 

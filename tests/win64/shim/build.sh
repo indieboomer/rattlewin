@@ -11,6 +11,9 @@ EXPORTS
 ExitProcess
 GetStdHandle
 WriteFile
+VirtualAlloc
+VirtualFree
+VirtualQuery
 DEF
 llvm-dlltool -m i386:x86-64 -d "$out/kernel32.def" -l "$out/kernel32.lib"
 clang --target=x86_64-pc-windows-msvc -c -o "$out/write.obj" "$here/write.s"
@@ -21,6 +24,14 @@ llvm-objdump -d --x86-asm-syntax=intel --disassemble-symbols=rattle_write "$out/
   > "$out/rattle_write.txt"
 llvm-objdump -r "$out/write.obj" | grep -A3 "RELOCATION RECORDS FOR \[.text\]" > "$out/relocs.txt" || true
 llvm-objdump -s -j .xdata "$out/write.obj" > "$out/xdata.txt"
+
+# The page routines and their harness.
+clang --target=x86_64-pc-windows-msvc -c -o "$out/pages.obj" "$here/pages.s"
+lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /nxcompat \
+  /highentropyva /largeaddressaware /incremental:no /Brepro "$out/kernel32.lib" \
+  /out:"$out/pages.exe" "$out/pages.obj"
+llvm-objdump -d --x86-asm-syntax=intel \
+  --disassemble-symbols=rattle_map_pages,rattle_unmap_pages "$out/pages.obj" > "$out/rattle_pages.txt"
 
 # The unwind check, one image per place where `inner` faults.
 for case in 1 2 3; do
