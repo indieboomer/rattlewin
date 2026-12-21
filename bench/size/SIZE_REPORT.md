@@ -1,6 +1,6 @@
 # Size report
 
-Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far, and there are no Rattle results yet.**
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle has a first, unoptimized B01 result.**
 
 ## C_min so far
 
@@ -35,4 +35,9 @@ The short-tail layout keeps NX, ASLR, unwind data and imports. It breaks only th
 
 ## Rattle results
 
-Pending: M1 (B01) and M2 (B02).
+| benchmark | Rattle profile | bytes | C_min | ratio | Windows 10 |
+| --- | --- | ---: | ---: | ---: | --- |
+| B01 (`tests/win64/exit42.rt`) | `--unproved --baseline`, no size work | 38400 | 1024 | 37.5× | exit 42, PASS |
+| B02 (`tests/win64/hello.rt`) | — | blocked | 1024 | — | `std::io` needs thread locals on Win64 |
+
+This is the M1 baseline, not a `-Oz` result. About 32 KB of the 38 KB is the runtime's `_table_*` routines, linked whether used or not. Removing them is the first `-Oz` step.

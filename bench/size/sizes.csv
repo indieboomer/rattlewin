@@ -9,5 +9,5 @@ B02,C,msvc19.51-link14.51,merged-noinfo,1536,2,2,ok,pass,1c23a2efbe611355,"stdou
 B02,C,msvc19.51-link14.51,plain,3072,3,2,ok,not-run,74c91b48a9273b59,
 B01,reference,m0-handwritten,merged,1024,1,1,ok,pass,,"not Rattle: M0 loader test"
 B01,reference,m0-handwritten,short-tail,648,1,1,deviates,pass,,"not Rattle: last SizeOfRawData unaligned"
-B01,Rattle,,baseline,,,,,,,pending M1
-B02,Rattle,,baseline,,,,,,,pending M2
+B01,Rattle,rattle-win64-b1a3b5ec,baseline,38400,4,2,ok,pass,329f9e0602467fbf,"exit42.rt, --unproved --baseline; ~32 KB is runtime _table_* routines"
+B02,Rattle,,baseline,,,,,,,"blocked: std::io needs thread locals on Win64"

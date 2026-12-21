@@ -4,10 +4,10 @@ Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
 
 | Milestone | State |
 | --- | --- |
-| Build host + upstream bootstrap | **Running** (Docker, see below) |
+| Build host + upstream bootstrap | **Done**: 4:20:57 wall, 7.3 GB peak RSS, stages 4 = 5, `build/rattle` sha256 `f33002fb…47e0` |
 | M0 — standalone loader test | **Done, verified on Windows 10 x64** |
-| M1 — real Rattle `main` → PE32+ | **Drafted, not yet compiled** (waiting on the bootstrap) |
-| M2 — stdout, data, pages | `write` routine **verified on Windows** as a standalone harness, ported into the runtime (uncompiled); `hello.rt` written. Pages not started |
+| M1 — real Rattle `main` → PE32+ | **Done, verified on Windows 10 x64**: exit0/42/255, compute → 56, overflow → 0x80000003 |
+| M2 — stdout, data, pages | `write` routine **verified on Windows** as a standalone harness and compiled into the runtime. `hello.rt` **blocked**: `std::io` reaches a thread local (`os::thread_local::REGISTERED`), which the Win64 target doesn't support yet. Pages not started |
 | `-Oz`, benchmarks B01–B05 | C baselines for B01/B02 measured: C_min = 1024 B each ([bench/size/SIZE_REPORT.md](bench/size/SIZE_REPORT.md)) |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
@@ -138,9 +138,29 @@ Every baseline function starts with its prologue buffer (`function.rt`: `finish_
 
 Without `.pdata`: jump-only thunks, which are leaves and leave rsp alone, and the table and byte routines. An exception inside one of the latter would unwind wrongly. The process would still end with its exception's code. Rattle's own frames have none, so the M1 executables are **experimental** in this respect.
 
+## M1 results (2026-12-21)
+
+The Win64 compiler is the upstream bootstrap's compiler rebuilding `/work/dev` (`./bootstrap.sh <upstream build/rattle>`, 33 min, stages 4 = 5, sha256 `b1a3b5ec…6459`). The first self-hosted build found four compile errors in the overlay (a missing `win64_frames` field in `scopes/witness.rt`, `Drop` on `pe` `Tables`, `Resolver` and `Header`, a misplaced attribute in `arguments.rt`); all fixed.
+
+Library: `bazel build //library/std`, then `tools/win64_lib.py` writes `NAME.win64.rto` for core, os, access, heap, global, alloc, std.
+
+Tests, each `rattle build --unproved --baseline --target x86_64-windows-nocrt` with the seven library crates:
+
+| test | bytes | `.pdata` entries | Windows 10 exit | sha256 prefix |
+| --- | ---: | ---: | --- | --- |
+| exit0 | 38400 | 2 | 0 PASS | 6bac89ed7ac7b70c |
+| exit42 | 38400 | 2 | 42 PASS | 329f9e0602467fbf |
+| exit255 | 38400 | 2 | 255 PASS | d93fb0c22bb5c3a5 |
+| compute | 39936 | 7 | 56 PASS | b2da74b328f20d00 |
+| overflow | 38400 | 3 | 0x80000003 PASS | 36e88884b747b1fd |
+
+- `pecheck.py`: all OK; the only import is `KERNEL32.dll!ExitProcess`.
+- No Linux-form prologue (`48 89 6c 24 f8`) remains; each Rattle function starts with the Win64 frame and is covered by `.pdata`.
+- Size: about 32 KB of the 38 KB is the runtime's `_table_0` … `_table_N` routines, linked into every program whether used or not. That is the first target for `-Oz`.
+- Linux control: `bank` built by the same compiler (Linux target) prints the expected ledger and exits 0.
+
 ## Next steps
 
-1. Bootstrap finishes → record the Linux control result (`bank`), the `sha256` of `build/rattle`, wall time and peak RSS.
-2. Rebuild the compiler from `/work/dev` (`./bootstrap.sh build/rattle`, ~45 min) and fix compile errors. Then `bazel build //library/std` and `tools/win64_lib.py` for the Win64 library set.
-3. Build `tests/win64/*.rt` for Win64, `hello.rt` included; check with `pecheck.py`, disassemble, run on Windows (`run-exits.ps1`, `run-hello.ps1`).
-4. In the built images, check that every Rattle function got `.pdata` (`pecheck.py` counts and parses them) and that no Linux-form prologue (`48 89 6c 24 f8`) remains.
+1. Thread locals on Win64 (needed by `std::io`, so by `hello.rt`/B02): a TLS slot via the PE TLS directory or `TlsAlloc`, or a single-thread lowering to a plain static for the no-CRT target.
+2. Then build and run `hello.rt` (`run-hello.ps1`), and fill in the Rattle B02 row.
+3. M2 pages (`VirtualAlloc`), then `-Oz`: drop unused `_table_*` routines and the 256 MiB `_settings` reservation's cost, then B03–B05.
