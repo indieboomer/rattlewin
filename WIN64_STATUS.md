@@ -204,11 +204,66 @@ The `-Oz` exits have no `.reloc` (nothing absolute is left), which `pecheck.py` 
 
 `hello_raw.rt` is B02 at the level of `hello.c`: the `write` system call in a loop, with the same short-write, zero-write and error handling, no `std::io`, no heap.
 
-**Where B02's bytes go.** In `hello_raw` -Oz, 29 KB of the 34 KB are the table runtime (`_table_0` … `_table_114`, `_table_built_in`). Any generic function in baseline code (here `as_ptr`, `len`, `split_at`, range indexing, all reached from `std::os::linux::write`) is built from a recipe at start-up, and `_table_built_in` points to every table routine, so reaching one keeps all. In `hello`, `std::io` adds the heap (68 KB). The linker can't remove these: they are reached. Closing the gap to 1024 B needs the code generator (spec §8.2 step 4): specialize generic functions under `-Oz` so that the table runtime isn't reached, or split `_table_built_in` so that only the table routines that recipes use are kept.
+**Where B02's bytes go.** In `hello_raw` -Oz, 29 KB of the 34 KB are the table runtime (`_table_0` … `_table_114`, `_table_built_in`). Any generic function in baseline code (here `as_ptr`, `len`, `split_at`, range indexing, all reached from `std::os::linux::write`) is built from a recipe at start-up. In `hello`, `std::io` adds the heap (68 KB). The linker can't remove these: they are reached. (An earlier version of this note said `_table_built_in` points to every table routine. It doesn't: it is data with no relocations. The routines reach each other by direct calls from `start`; see step 2.)
+
+## `-Oz`, step 2: the table runtime's layout engine (2026-12-22)
+
+**The table runtime as a graph.** It has 120 routines: the 5 entrances that compiled code calls, then the procedures in the order of `names` in `abi/tables/runtime/src/Procedures.antt`. The generated listings (`build/.../tables/listings/src/lib.rt`) show who calls whom (`Refer`). From `start` (0 → 114), step 1 already drops what isn't called (entrances 1–4, `guess_variant`, `find_variant`). The rest, 28.9 KB in `hello_raw`, is all called directly. So the "only the routines that recipes use" option (b) gains nothing at the level of calls; the dispatch is on the data.
+
+**What can still go.** Half of that (14.4 KB, 60 routines) is reached only through `lay_out_named` (number 99). `lay_out` (`Layouts.antt:246`) calls it only for a table whose head is a type's recipe (`head_of table ≥ first_address`); scalars and built-in types go to `lay_out_built_in`. Every such head is a `Symbol::Recipe` whose first unit is `TYPE_KIND` = 3 (`recipes/src/format.rt`). This was checked in images: functions are 0 or 1, impls 4, types 3 (`Option`, `Slot`, user types).
+
+**The change** (`pe/src/lib.rt`). Under `-Oz`, if no kept recipe is a type's, `link` redirects `Runtime::Table(99)` to `Runtime::Overflow`, then runs reachability again. Calls into `lay_out_named` would end the process, as the runtime's own `Fail` does, but by the rule above none can happen. A recipe whose bytes can't be read counts as a type's. The number 99 is fixed in the linker (`LAY_OUT_NAMED`), so a change to the order in `Procedures.antt` must update it.
+
+**Test.** `tests/win64/generic.rt` has generic enums and structs and `Option<&T>`, so it keeps `lay_out_named`. It exits 77 if every check passes.
+
+Results with compiler `rattle-win64-244089c1` (Windows 10 x64, all 16 runs PASS, `pecheck.py` and `pdata_cover.py` OK):
+
+| test | `--baseline` | `-Oz` step 1 | `-Oz` step 2 | `lay_out_named` |
+| --- | ---: | ---: | ---: | --- |
+| exit0 / exit42 / exit255 | 38912 | 1024 | 1024 | — (no table runtime) |
+| overflow | 38912 | 1536 | 1536 | — |
+| compute | 39936 | 33792 | **18944** | cut |
+| hello_raw | 41472 | 34816 | **19968** | cut |
+| generic | 56320 | — | 50688 | kept (exit 77) |
+| hello (`std::io`) | 139776 | 125952 | 125952 | kept |
+
+What remains in `hello_raw` is about 14 KB of table runtime: building and interning tables, impls and witnesses, plus `lay_out_built_in` for slices and arrays. Removing it needs generics specialized at compile time.
+
+## Audit of the optimizing (`-O3`) generator for Win64 (2026-12-22)
+
+This was a read-only review; nothing was changed. Paths are upstream, under `compiler/backend/codegen/optimizing/` unless another root is given. O3 makes no system calls, uses no `fs`/`gs`, needs no stack probes (the image commits its whole stack, `stack_commit = stack`), keeps `r14`/`r15` reserved, and calls runtime routines with SysV registers, as baseline does. What breaks:
+
+**Correctness blockers**
+1. **The flag is dropped.** `build/objects/src/lib.rt` returns through `optimize::compile` before `policy.win64_frames` is set (confirmed). Baseline fallbacks and thunks inside an O3 build would come out in the Linux form and get no `.pdata`. The flag must be threaded through `optimize.rt`, `build/src/steps.rt`, `build/lanes/src/pieces.rt`, `build/specializing/src/direct.rt`, the workers (`worker/src/lib.rt`, which are reused, so a setter is needed), and a new `passes/src/options.rt` option.
+2. **O3 frames have no unwind data.**
+   - Frames are addressed from `rsp` with no frame pointer (`x86/layout/src/frame.rt:240`), and `rbp` is an ordinary register.
+   - There are several epilogues and tail jumps. Tail jumps through a register (`jmp r10`, `41 FF E2`) lack the REX.W that the unwinder needs to see an epilogue.
+   - The optional `delay` and `stack` searches (`emit/src/lib.rt:120`) move `rsp` mid-body (lazy frames, push/pop runs).
+   - Realigned frames (`lower`, wide vectors) can't be described without a frame register.
+   - None of these functions starts with our 12-byte prologue, so the linker gives them no `.pdata`.
+   - Two ways to fix it:
+     - (a) Keep only the `prompt` plan and no `lower`, give register tail jumps REX.W, and emit `UWOP_ALLOC_*` unwind data for each frame size.
+     - (b) Reserve `rbp` in O3 and use the baseline's 12-byte prologue, so the shared `UNWIND_INFO` and the linker stay as they are. This costs one register and ~6 B per function.
+   - Either way, about 2–4 days.
+3. **The shared-generic wrapper** (`lowering/src/shared/wrapper.rt:340`) opens with the Linux form `mov [rsp-8],rbp; lea rbp,[rsp-8]`. It needs the same patch as the baseline's `open_frame`.
+4. **The red zone.** `emit/src/shift.rt:23` (`RED_ZONE = 128`) lets frames live below `rsp`. Windows doesn't promise that memory. Using the `prompt` plan only removes this.
+5. **Pool alignment under packed code.** `emit/src/relocate.rt` aligns the constant pool to 16 from the function's start (confirmed). With `-Oz` packing code to 1, an aligned SSE operand from the pool would fault. Code items with a pool must keep 16-byte alignment. Baseline code has no such pool, so `-Oz` today is not affected.
+
+**Also found, affecting baseline too: the table runtime.** It keeps its frames below `rsp` (`abi/tables/assembly/src/Compile.antt`: `sub rsp,1424`, then stores below it; calls do `sub rsp,104 … add rsp,104`; `attempt` does `mov rsp,rdx; ret`). It has no unwind data. This only matters if an exception has to be unwound through it. We have no SEH handlers, so today a fault there still ends the process with its own code, but a debugger's stack walk will be wrong. This is the frameless-routine audit from the next steps, now answered.
+
+**Size knobs for an O3-based `-Oz`:**
+- `passes/src/options.rt`: turn off `unrolls`, `vectorizes` and `doubles`.
+- Inlining heuristics: `passes/optimize/src/heuristics/advisor.rt`.
+- Specialization budget: `build/objects/src/optimize.rt:31-47`. This is the lever that removes the table runtime.
+- Unrolling: `simplify/src/unroll/counted.rt`.
+- Block copying: `x86/layout/src/jumps.rt:57`, set to 0.
+- Frame cache-line rounding: `frame.rt:149`.
+
+Rough total for O3 on Win64: about 1 week for correctness, plus 3–4 days for a size profile.
 
 ## Next steps
 
-1. B02: remove the table runtime from programs that only use simple generics. Options: (a) specialize baseline generics under `-Oz`; (b) make `_table_built_in` per program, keeping only the routines that the linked recipes use; (c) audit the optimizing (`-O3`) generator for Win64, which already specializes, and base `-Oz` on it.
+1. B02: remove the rest of the table runtime (~14 KB in `hello_raw`). Two ways: (a) specialize baseline generics under `-Oz`, or (c) O3 on Win64, following the audit above (about 1 week for correctness, then a size profile).
 2. Prove a load away from the preferred base on Windows for an image with relocations.
-3. Audit frameless routines (`_table_*`, byte routines) for `rsp` changes before calls, which would need unwind data.
+3. The table runtime's frames below `rsp` and its missing unwind data (see the audit): document it as a known limit, or give the runtime frames.
 4. B03–B05 (GUI, WGL).

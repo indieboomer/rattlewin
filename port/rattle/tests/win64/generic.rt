@@ -1,0 +1,66 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Generic named types, which the baseline lays out at run time with the table runtime's
+//! `lay_out_named`. So `-Oz` must keep it here. Exits with 77 if every check passes, and with
+//! the number of the first that fails otherwise.
+
+#[derive(Drop)]
+enum Shape<T> {
+    Empty,
+    One(T),
+    Two(T, T),
+}
+
+#[derive(Drop)]
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn total<T: Copy + Into<u64>>(shape: &Shape<T>) -> u64 {
+    match shape {
+        Shape::Empty => 0,
+        Shape::One(a) => (*a).into(),
+        Shape::Two(a, b) => (*a).into() + (*b).into(),
+    }
+}
+
+fn swap<A, B>(pair: Pair<A, B>) -> Pair<B, A> {
+    Pair { first: pair.second, second: pair.first }
+}
+
+fn pick<T>(items: &[Option<T>], at: usize) -> Option<&T> {
+    match &items[at] {
+        Some(item) => Some(item),
+        None => None,
+    }
+}
+
+fn main() -> u8 {
+    let shapes = [Shape::Empty, Shape::One(5u8), Shape::Two(30u8, 12u8)];
+    let mut sum = 0;
+    for shape in &shapes {
+        sum += total(shape);
+    }
+    if sum != 47 {
+        return 1;
+    }
+    let wide = Shape::Two(1u32 << 20, 3u32);
+    if total(&wide) != (1 << 20) + 3 {
+        return 2;
+    }
+    let pair = swap(Pair { first: 7u8, second: 1_000_000u64 });
+    if pair.first != 1_000_000 || pair.second != 7 {
+        return 3;
+    }
+    let items = [Some(10u16), None, Some(20u16)];
+    let found = match (pick(&items, 0), pick(&items, 1), pick(&items, 2)) {
+        (Some(a), None, Some(b)) => *a + *b,
+        _ => return 4,
+    };
+    if found != 30 {
+        return 5;
+    }
+    77
+}

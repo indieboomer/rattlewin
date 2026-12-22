@@ -36,6 +36,14 @@ const MAX_IMAGE_BYTES: u64 = 1 << 30;
 /// Code is aligned as the ELF linker aligns it, so that loops stay aligned.
 const CODE_ALIGNMENT: u64 = 16;
 
+/// The table runtime's `lay_out_named`, as numbered by the order of `names` in
+/// `abi/tables/runtime/src/Procedures.antt`, after the five that compiled code calls. It lays out
+/// a table whose head is a type's recipe, and is half of the runtime's code.
+const LAY_OUT_NAMED: u8 = 99;
+
+/// A recipe's first unit for a type, as `abi/tables/recipes/src/format.rt` has it.
+const TYPE_KIND: u16 = 3;
+
 #[derive(Debug, Drop)]
 pub enum Error {
     /// This item is defined twice.
@@ -143,7 +151,15 @@ struct Sizes {
 
 /// Makes an executable that starts at `Runtime::Start`.
 pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
-    let kept = keep(objects, options.prunes);
+    let mut kept = keep(objects, options.prunes, None);
+    if options.prunes && !has_type_recipe(objects, &kept) {
+        // Only a table whose head is a type's recipe is laid out by `lay_out_named`, and every such
+        // head is a kept `Symbol::Recipe` of `TYPE_KIND`. With none, the routine can't run, so
+        // the calls to it go to `Runtime::Overflow`, which ends the process, as the runtime's
+        // `Fail` does.
+        let cut = Symbol::Runtime(Runtime::Table(LAY_OUT_NAMED));
+        kept = keep(objects, true, Some((cut, Symbol::Runtime(Runtime::Overflow))));
+    }
     // `-Oz` packs functions: Win64 asks no alignment of code, only of its unwind data.
     let code_alignment = if options.prunes { 1 } else { CODE_ALIGNMENT };
     let (places, mut sizes) = measure(objects, &kept, code_alignment)?;
@@ -184,6 +200,7 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
         rvas: &rvas,
         tables: &tables,
         imports_rva,
+        kept: &kept,
     };
 
     let mut text = vec![0u8; sizes.text.size as usize];
@@ -445,10 +462,12 @@ struct Resolver<'a> {
     rvas: &'a Rvas,
     tables: &'a imports::Tables,
     imports_rva: u64,
+    kept: &'a Kept,
 }
 
 impl<'a> Resolver<'a> {
     fn find(&self, symbol: Symbol, from: &Declaration) -> Result<u64, Error> {
+        let symbol = self.kept.target(symbol);
         if let Some(place) = self.places.get(&symbol.key()) {
             return Ok(self.rvas.of(*place));
         }
@@ -567,12 +586,54 @@ fn measure(
 struct Kept {
     all: bool,
     reached: HashMap<u128, bool>,
+    /// A symbol whose references go to another instead.
+    redirect: Option<(Symbol, Symbol)>,
 }
 
 impl Kept {
     fn has(&self, symbol: Symbol) -> bool {
         self.all || self.reached.contains_key(&symbol.key())
     }
+
+    fn target(&self, symbol: Symbol) -> Symbol {
+        redirected(self.redirect, symbol)
+    }
+}
+
+fn redirected(redirect: Option<(Symbol, Symbol)>, symbol: Symbol) -> Symbol {
+    if let Some((from, to)) = redirect {
+        if from == symbol {
+            return to;
+        }
+    }
+    symbol
+}
+
+/// Whether a kept recipe is a type's, by its first unit.
+fn has_type_recipe(objects: &[Object], kept: &Kept) -> bool {
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let is_recipe = match definition.symbol() {
+                    Symbol::Recipe(_) => true,
+                    _ => false,
+                };
+                if !is_recipe || !kept.has(definition.symbol()) {
+                    continue;
+                }
+                let bytes = match definition.contents() {
+                    Contents::Code(code) => code.bytes().to_vec(),
+                    Contents::Constant(value) | Contents::Variable(value) => value.bytes().to_vec(),
+                    // A recipe with no bytes is unknown, so it counts as a type's.
+                    _ => return true,
+                };
+                if bytes.len() < 2 || u16::from_le_bytes([bytes[0], bytes[1]]) == TYPE_KIND {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// With `prunes`, the items that `Runtime::Start` reaches through code's relocations and
@@ -581,10 +642,10 @@ impl Kept {
 /// thunk an empty label), so nothing else need refer to the body. Every other definition stands
 /// alone. Symbols that no item defines, such as imports and markers, are reached but have
 /// nothing to follow.
-fn keep(objects: &[Object], prunes: bool) -> Kept {
+fn keep(objects: &[Object], prunes: bool, redirect: Option<(Symbol, Symbol)>) -> Kept {
     let mut reached = HashMap::new();
     if !prunes {
-        return Kept { all: true, reached };
+        return Kept { all: true, reached, redirect: None };
     }
     // Each entry is kept whole: a thunk with its body, or one definition.
     let mut members: Vec<Vec<&Definition>> = Vec::new();
@@ -626,14 +687,14 @@ fn keep(objects: &[Object], prunes: bool) -> Kept {
             reached.insert(definition.symbol().key(), true);
             let contents = definition.contents();
             for relocation in contents.relocations() {
-                pending.push(relocation.target().key());
+                pending.push(redirected(redirect, relocation.target()).key());
             }
             for pointer in contents.pointers() {
-                pending.push(pointer.target().key());
+                pending.push(redirected(redirect, pointer.target()).key());
             }
         }
     }
-    Kept { all: false, reached }
+    Kept { all: false, reached, redirect }
 }
 
 /// Each object's imports are defined, with the interface that the object was compiled against.
