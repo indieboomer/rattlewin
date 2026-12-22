@@ -59,6 +59,12 @@ The `-Oz` images are 100 KB or more, unlike `hello.rt`'s 1536 B. In `itoa`'s, fo
 
 `println!` formats through `dyn` and function pointers, which O3 doesn't specialize, so the table runtime comes back. Shrinking these is the next step for size: a smaller heap for one thread, and specializing formatting. `rustc`'s images link `std` and the CRT at `-O3`, so they are not a fair size baseline.
 
+## Upstream compiler and rattle-win
+
+The test was repeated with upstream `rattle-upstream-f33002fb` (Linux, its own libraries) on the same patched sources. It builds the same 9 crates and fails on the same 3, in both `--baseline` and `-O3`. All 9 programs match `rustc` in both profiles. So none of the porting results depend on our Win64 changes.
+
+The `-O3` Linux ELF files of both compilers were also bundled into `.exe` files with [rattle-win](https://github.com/mohamedmastouri-hue/rattle-win), a loader that runs Linux programs on Windows (with the stack fix in [../speed/rattle-win-stack.patch](../speed/rattle-win-stack.patch)). All 18 match `rustc` on Windows. Each is about 375 KB more than the native Win64 image, the size of the loader. See the speed report for the search of other Rattle compilers.
+
 ## Reproducing
 
 ```

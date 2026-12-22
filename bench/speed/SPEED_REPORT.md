@@ -54,6 +54,40 @@ The C builds have no CRT and use `-fno-builtin`. Rattle uses `core::hint::black_
 
 A program's build is as quick as Clang's. The `.rti`/`.rtb` library files that Bazel makes are not counted. Nor is `--unproved` checking: these builds check no proof. The compiler itself is a 112 MB binary, and rebuilding it (bootstrap) takes about 24 minutes.
 
+## Other Rattle compilers
+
+A search of GitHub on 2026-12-22 found no independent implementation of Rattle that compiles these kernels. The candidates:
+
+| project | what it is | used here |
+| --- | --- | --- |
+| [anthropics/rattle](https://github.com/anthropics/rattle) at `f33002fb` | upstream, Linux ELF only | **yes**, run on Windows through rattle-win |
+| [mohamedmastouri-hue/rattle-win](https://github.com/mohamedmastouri-hue/rattle-win) | not a compiler: a Windows loader that runs Linux Rattle ELF files by rewriting `syscall` into Windows calls, and bundles one into an `.exe` (`rattle2exe`) | **yes**, as the way to run Linux code on Windows |
+| [olekspa/rattle-windows-compiler](https://github.com/olekspa/rattle-windows-compiler) | upstream compiler hosted on Windows, plus its own PE linker. It needs a seed compiler, MSVC and a prepared workspace that the repo does not ship. Its README reports only two `-O3` test programs and no speed data | no: no binary, and the build is not repeatable from the repo |
+| [SamG-Coder/rattle](https://github.com/SamG-Coder/rattle) `backend/windows` | an AnTT program that turns a small subset of Rattle (scalars, pointers, `while`) into C for clang | no: no arrays, `use` or `std`, so no kernel compiles |
+| [punnerud/rattle-macos](https://github.com/punnerud/rattle-macos) and other ARM64 ports | other targets | no: not x86-64 |
+
+**How.** Each kernel was built for Linux at `-O3` twice: by upstream `rattle-upstream-f33002fb` with its own libraries, and by our `rattle-win64-d739c44c`. Each ELF was bundled into an `.exe` with rattle-win's `rattle2exe` and run like the other variants. Both compilers give the same checksums.
+
+rattle-win needed one fix ([rattle-win-stack.patch](rattle-win-stack.patch)). It commits only 256 KB of the guest's 8 MB stack and commits the rest when a page faults. sieve, heapsort and matmul have frames of 0.3–2 MB, so their first store lands far below the committed part. Windows then has no stack left to deliver the fault to the handler, and the process dies with 0xC0000005. The fix commits 4 MB at the start.
+
+| kernel | clang -O2 | **Rattle -O3 (Win64)** | upstream -O3, Linux ELF via rattle-win | ours -O3, Linux ELF via rattle-win |
+| --- | ---: | ---: | ---: | ---: |
+| fib | 264 | 340 | 265 | 267 |
+| sieve | 246 | 248 | 249 | 251 |
+| collatz | 209 | 334 | 334 | 333 |
+| heapsort | 391 | 361 | 369 | 368 |
+| fnv | 178 | 178 | 183 | 183 |
+| matmul | 180 | 172 | 176 | 179 |
+| **geometric mean vs clang -O2** | 1.00× | **1.11×** | 1.07× | 1.08× |
+| size of one image, B | 2048–3584 | 38400–39936 | 374463 | 374463 |
+
+These times are from a second run of `run.ps1` on the same day; the table above is from the first.
+
+- **Upstream and our compiler make Linux code of the same speed.** The Win64 changes leave the Linux path alone.
+- **Win64 `-O3` is slower than Linux `-O3` only on fib: 1.29× against 1.00×.** fib is all calls. On Win64, rbp is reserved for frames and every function has the rbp prologue, so recursion costs more. The other five kernels are within 3%.
+- **collatz is 1.6× slower in every Rattle variant.** It is a weakness of the O3 generator, not of Win64.
+- Going through rattle-win costs nothing measurable in time (`empty`: 5 ms against 4 ms). But every image is 374 KB, the size of the loader, against 1–2.5 KB for Rattle `-Oz`. Also, the result is not a native Windows program: it is a Linux program run by an emulation layer.
+
 ## Rattle compilers built in this project
 
 The speed of baseline code has not changed across them, since each step changed only the link or added a generator. Sizes are from [SIZE_REPORT.md](../size/SIZE_REPORT.md).
@@ -79,4 +113,17 @@ docker cp rattlewin:/work/out/speed build\speed      (then remove build\speed\li
 bench\speed\build-c-msvc.cmd
 .\bench\speed\run.ps1 -Root build\speed -Runs 7 -Csv bench\speed\results.csv
 python bench\speed\reference.py                      (fnv takes minutes; --quick skips it)
+```
+
+Other compilers through rattle-win:
+
+```
+# container: rattle-win at e349491 with rattle-win-stack.patch, built with x86_64-w64-mingw32-gcc
+make CC=x86_64-w64-mingw32-gcc build/rattle-win.exe build/rattle2exe.exe
+# upstream -O3 Linux ELF, from /work/rattle/rattle (its own bazel-bin/library)
+build/rattle build --unproved -O3 --crate-name K --output OUT/K \
+  --library-crates core,os,access,heap,global,alloc,std core=bazel-bin/library/core/core.rti ... \
+  K=/host/bench/speed/rattle/K.rt,core,std
+# ours: the linux-rattle-o3 output of build.sh
+# Windows: rattle2exe.exe ELF build\speed\linux-elf-via-rattle-win-up-o3\K.exe, then run.ps1 as above
 ```

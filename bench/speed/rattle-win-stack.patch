@@ -1,0 +1,13 @@
+diff --git a/src/win_sys.c b/src/win_sys.c
+index 5fbbbad..0e9c34f 100644
+--- a/src/win_sys.c
++++ b/src/win_sys.c
+@@ -2065,7 +2065,7 @@ static bool build_initial_stack(
+     size_t frame_bytes = ptr_slots * sizeof(uint64_t);
+     if (frame_bytes > SIZE_MAX - str_bytes || str_bytes + frame_bytes > SIZE_MAX - 0x10000ULL) return false;
+     size_t needed = str_bytes + frame_bytes + 0x10000ULL;
+-    uint64_t init_commit = 256ULL * 1024ULL;
++    uint64_t init_commit = RW_GUEST_STACK_SIZE / 2; /* local fix: SEH needs committed stack below rsp */
+     if (needed > init_commit) {
+         if (!align_up_checked(needed, RW_WIN_ALLOC_GRAN, &init_commit)) return false;
+     }
