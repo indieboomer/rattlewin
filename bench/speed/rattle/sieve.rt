@@ -1,0 +1,44 @@
+// Speed kernel: a sieve of Eratosthenes up to 2,000,000, run 60 times; byte stores and strides.
+use core::hint::black_box;
+
+const N: usize = 2_000_000;
+
+fn count(flags: &mut [bool; N + 1]) -> u64 {
+    let mut i = 0;
+    while i <= N {
+        flags[i] = i >= 2;
+        i += 1;
+    }
+    let mut p = 2;
+    while p * p <= N {
+        if flags[p] {
+            let mut m = p * p;
+            while m <= N {
+                flags[m] = false;
+                m += p;
+            }
+        }
+        p += 1;
+    }
+    let mut primes = 0u64;
+    i = 0;
+    while i <= N {
+        if flags[i] {
+            primes += 1;
+        }
+        i += 1;
+    }
+    primes
+}
+
+fn main() -> u8 {
+    let mut flags = [false; N + 1];
+    let rounds = black_box(60u32);
+    let mut total = 0u64;
+    let mut r = 0;
+    while r < rounds {
+        total = total.wrapping_add(count(&mut flags));
+        r += 1;
+    }
+    (total & 255) as u8
+}

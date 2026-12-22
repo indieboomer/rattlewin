@@ -1,0 +1,10 @@
+// Speed kernel: calls. fib(40) by plain recursion.
+use core::hint::black_box;
+
+fn fib(n: u64) -> u64 {
+    if n < 2 { n } else { fib(n - 1).wrapping_add(fib(n - 2)) }
+}
+
+fn main() -> u8 {
+    (fib(black_box(40)) & 255) as u8
+}

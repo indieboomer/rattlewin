@@ -1,0 +1,4 @@
+// Not a kernel: the time to start and end a process, to subtract from the others.
+fn main() -> u8 {
+    0
+}

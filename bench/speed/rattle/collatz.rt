@@ -1,0 +1,21 @@
+// Speed kernel: branches and integer arithmetic. Total Collatz steps for 1 ≤ n < 2,000,000.
+use core::hint::black_box;
+
+fn main() -> u8 {
+    let limit = black_box(2_000_000u64);
+    let mut total = 0u64;
+    let mut n = 1u64;
+    while n < limit {
+        let mut x = n;
+        while x != 1 {
+            if x & 1 == 0 {
+                x = x >> 1;
+            } else {
+                x = x.wrapping_mul(3).wrapping_add(1);
+            }
+            total = total.wrapping_add(1);
+        }
+        n += 1;
+    }
+    (total & 255) as u8
+}

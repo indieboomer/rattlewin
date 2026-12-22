@@ -332,7 +332,7 @@ The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 
 
 ## Next steps
 
-1. Benchmarks against C: speed kernels in Rattle and C (clang `-O2`/`-Oz`, MSVC `/O2`/`/O1`), sizes, compile time and memory, across the Rattle compilers built so far.
+1. Done: [bench/speed/SPEED_REPORT.md](bench/speed/SPEED_REPORT.md). Rattle `-O3` is 1.11× clang `-O2` (geometric mean of six kernels), and `-Oz` is 1.13× with the smallest images of all. To look at next: collatz (1.56×) and fib (1.27×).
 2. The porting test of real Rust crates: [bench/ports/PLAN.md](bench/ports/PLAN.md).
 3. B02 to 1024 B: let system-call routines on Win64 declare what they destroy, so `_write` saves nothing. Also look at `_start`.
 4. Report the two upstream O3 miscompiles (above).

@@ -1,0 +1,70 @@
+// Speed kernel: memory and comparisons. Heapsort of 262,144 xorshift values, 20 times.
+use core::hint::black_box;
+
+const SIZE: usize = 1 << 18;
+
+fn xorshift(mut x: u64) -> u64 {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    x
+}
+
+fn sift(v: &mut [u64; SIZE], mut root: usize, end: usize) {
+    loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            return;
+        }
+        if child + 1 < end && v[child] < v[child + 1] {
+            child += 1;
+        }
+        if v[root] >= v[child] {
+            return;
+        }
+        let t = v[root];
+        v[root] = v[child];
+        v[child] = t;
+        root = child;
+    }
+}
+
+fn heapsort(v: &mut [u64; SIZE]) {
+    let mut start = SIZE / 2;
+    while start > 0 {
+        start -= 1;
+        sift(v, start, SIZE);
+    }
+    let mut end = SIZE;
+    while end > 1 {
+        end -= 1;
+        let t = v[0];
+        v[0] = v[end];
+        v[end] = t;
+        sift(v, 0, end);
+    }
+}
+
+fn main() -> u8 {
+    let mut v = [0u64; SIZE];
+    let rounds = black_box(20u64);
+    let mut total = 0u64;
+    let mut r = 0u64;
+    while r < rounds {
+        let mut x = 0x9E3779B97F4A7C15u64.wrapping_add(r);
+        let mut i = 0;
+        while i < SIZE {
+            x = xorshift(x);
+            v[i] = x;
+            i += 1;
+        }
+        heapsort(&mut v);
+        i = 0;
+        while i < SIZE {
+            total = total.wrapping_add(v[i] ^ (i as u64));
+            i += 1;
+        }
+        r += 1;
+    }
+    (total & 255) as u8
+}

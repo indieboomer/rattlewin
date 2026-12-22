@@ -1,0 +1,7 @@
+empty=0  # checksum 0
+fib=203  # checksum 102334155
+sieve=44  # checksum 8935980
+collatz=118  # checksum 277182070
+heapsort=149  # checksum 6760629670207916949
+matmul=141  # checksum 10890969694694987661
+fnv=181  # checksum 6768587434555146677
