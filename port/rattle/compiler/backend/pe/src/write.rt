@@ -78,15 +78,18 @@ pub fn write(image: &mut Image, rvas: &Rvas) -> Vec<u8> {
         text_size,
         IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
     );
-    add(
-        &mut headers,
-        &mut offset,
-        b".rdata",
-        rvas.rdata,
-        rdata_size,
-        rdata_size,
-        IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
-    );
+    // Empty when `.text` holds it.
+    if rdata_size > 0 {
+        add(
+            &mut headers,
+            &mut offset,
+            b".rdata",
+            rvas.rdata,
+            rdata_size,
+            rdata_size,
+            IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+        );
+    }
     if image.data_virtual > 0 {
         add(
             &mut headers,

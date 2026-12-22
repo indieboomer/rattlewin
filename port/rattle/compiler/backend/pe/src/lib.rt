@@ -14,7 +14,8 @@
 //! filled in as if the image were loaded at 0. That gives the same bytes as at any base, since
 //! code refers to things only by distance. Pointers in statics hold the preferred address, and
 //! the loader moves them by the base relocations. The image stays under 1 GiB, so every field
-//! reaches its target and none needs a stub. Thread locals are refused.
+//! reaches its target and none needs a stub. The image has one thread, so thread locals are
+//! zeroed `.data`. With `Options.prunes` (`-Oz`), only what the start reaches is linked.
 //!
 //! No theorem covers this linker, so no verdict uses it.
 
@@ -26,7 +27,7 @@ mod write;
 
 use base::Name;
 use format::*;
-use object::{Contents, Declaration, Marker, Object, Rope, Runtime, Symbol};
+use object::{Contents, Declaration, Definition, Marker, Object, Rope, Runtime, Symbol};
 use std::collections::HashMap;
 
 /// The most that the image may take in memory.
@@ -74,6 +75,9 @@ pub struct Options {
     pub unwind: Vec<(Symbol, Vec<u8>)>,
     /// `UNWIND_INFO` for all other code that opens its frame in one way.
     pub frames: Option<Frames>,
+    /// Keep only the items that the start reaches, through code's relocations and statics'
+    /// pointers. Their imports and unwind data go with them.
+    pub prunes: bool,
 }
 
 /// Code whose bytes start with `prologue` gets `unwind`, which all of it shares.
@@ -139,25 +143,30 @@ struct Sizes {
 
 /// Makes an executable that starts at `Runtime::Start`.
 pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
-    let (places, mut sizes) = measure(objects)?;
+    let kept = keep(objects, options.prunes);
+    // `-Oz` packs functions: Win64 asks no alignment of code, only of its unwind data.
+    let code_alignment = if options.prunes { 1 } else { CODE_ALIGNMENT };
+    let (places, mut sizes) = measure(objects, &kept, code_alignment)?;
     check_imports(objects, &places)?;
     let start = match places.get(&Symbol::Runtime(Runtime::Start).key()) {
         Some(place) if place.part == Part::Text => *place,
         _ => return Err(Error::NoStart),
     };
-    let used = used_imports(objects, &places);
+    let used = used_imports(objects, &places, &kept);
 
     // `.rdata` ends with the import tables, then each function's own `UNWIND_INFO`, then the
     // one that frames share, then `.pdata`.
     let imports_at = align_up(sizes.rdata.size, 8);
     let imports_size = imports::tables(&used, 0).bytes.len() as u64;
-    let described = described(objects, options, &places)?;
+    let described = described(objects, options, &places, &kept)?;
     let unwind_at = align_up(imports_at + imports_size, 4);
     let mut infos_at = Vec::new();
     let mut frame_at = unwind_at;
-    for (_, info) in &options.unwind {
+    for (symbol, info) in &options.unwind {
         infos_at.push(frame_at);
-        frame_at = align_up(frame_at + info.len() as u64, 4);
+        if kept.has(*symbol) {
+            frame_at = align_up(frame_at + info.len() as u64, 4);
+        }
     }
     let mut pdata_at = frame_at;
     if let Some(frames) = &options.frames {
@@ -167,7 +176,7 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
     sizes.rdata.size = pdata_at + pdata_size;
     sizes.rdata.align = sizes.rdata.align.max(8);
 
-    let rvas = Rvas::new(&sizes)?;
+    let rvas = Rvas::new(&sizes, options.prunes)?;
     let imports_rva = rvas.rdata + imports_at;
     let tables = imports::tables(&used, imports_rva);
     let resolver = Resolver {
@@ -186,6 +195,9 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
     for object in objects {
         for batch in object.batches() {
             for definition in batch.definitions() {
+                if !kept.has(definition.symbol()) {
+                    continue;
+                }
                 let declaration = definition.declaration();
                 let place = match places.get(&definition.symbol().key()) {
                     Some(place) => *place,
@@ -193,11 +205,12 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
                 };
                 let at = rvas.of(place);
                 map.push_str(&format!(
-                    "{:08x} {:>8} {:<13} {}\n",
+                    "{:08x} {:>8} {:<13} {} [{}]\n",
                     at,
                     place.size,
                     part_name(place.part),
-                    declaration.name().as_str()
+                    declaration.name().as_str(),
+                    kind_name(definition.symbol())
                 ));
                 match definition.contents() {
                     Contents::Code(code) => {
@@ -242,9 +255,16 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
 
     let tables_end = imports_at as usize + tables.bytes.len();
     rdata[imports_at as usize..tables_end].copy_from_slice(&tables.bytes);
-    write_unwind(&mut rdata, options, &described, &rvas, &infos_at, frame_at, pdata_at)?;
+    write_unwind(&mut rdata, options, &kept, &described, &rvas, &infos_at, frame_at, pdata_at)?;
 
     pointers.sort();
+    if options.prunes {
+        // `-Oz` puts `.rdata` at the end of `.text`, as `/merge:.rdata=.text` does, which saves
+        // a file block. The data stays read-only, though it is now executable too.
+        text.resize((rvas.rdata - rvas.text) as usize, 0);
+        text.extend_from_slice(&rdata);
+        rdata.clear();
+    }
     let mut image = write::Image {
         entry: rvas.of(start),
         subsystem: options.subsystem,
@@ -284,10 +304,14 @@ fn described(
     objects: &[Object],
     options: &Options,
     places: &HashMap<u128, Place>,
+    kept: &Kept,
 ) -> Result<Vec<Described>, Error> {
     let mut all = Vec::new();
     let mut own = HashMap::new();
     for (index, (symbol, _)) in options.unwind.iter().enumerate() {
+        if !kept.has(*symbol) {
+            continue;
+        }
         let place = match places.get(&symbol.key()) {
             Some(place) if place.part == Part::Text && place.size > 0 => *place,
             _ => return Err(Error::UnknownTarget(Name::new("unwind data"), *symbol)),
@@ -300,7 +324,7 @@ fn described(
             for batch in object.batches() {
                 for definition in batch.definitions() {
                     let key = definition.symbol().key();
-                    if own.contains_key(&key) {
+                    if own.contains_key(&key) || !kept.has(definition.symbol()) {
                         continue;
                     }
                     if let Contents::Code(code) = definition.contents() {
@@ -323,13 +347,17 @@ fn described(
 fn write_unwind(
     rdata: &mut [u8],
     options: &Options,
+    kept: &Kept,
     described: &[Described],
     rvas: &Rvas,
     infos_at: &[u64],
     frame_at: u64,
     pdata_at: u64,
 ) -> Result<(), Error> {
-    for (index, (_, info)) in options.unwind.iter().enumerate() {
+    for (index, (symbol, info)) in options.unwind.iter().enumerate() {
+        if !kept.has(*symbol) {
+            continue;
+        }
         let start = infos_at[index] as usize;
         rdata[start..start + info.len()].copy_from_slice(info);
     }
@@ -371,10 +399,15 @@ pub(crate) struct Rvas {
 }
 
 impl Rvas {
-    fn new(sizes: &Sizes) -> Result<Rvas, Error> {
+    /// With `merges`, `.rdata` follows the code in `.text`, aligned as its items need.
+    fn new(sizes: &Sizes, merges: bool) -> Result<Rvas, Error> {
         let text = write::FIRST_SECTION_RVA;
-        let rdata = text + align_up(sizes.text.size.max(1), SECTION_ALIGNMENT);
-        let data = rdata + align_up(sizes.rdata.size.max(1), SECTION_ALIGNMENT);
+        let rdata = if merges {
+            text + align_up(sizes.text.size, sizes.rdata.align.max(CODE_ALIGNMENT))
+        } else {
+            text + align_up(sizes.text.size.max(1), SECTION_ALIGNMENT)
+        };
+        let data = align_up(rdata + sizes.rdata.size.max(1), SECTION_ALIGNMENT);
         let zeros = align_up(sizes.data.size, sizes.zeros.align);
         let cache = align_up(zeros + sizes.zeros.size, sizes.cache.align);
         let data_size = cache + sizes.cache.size;
@@ -444,6 +477,21 @@ fn part_of(contents: &Contents) -> Option<Part> {
     }
 }
 
+/// The kind of symbol, for the map.
+fn kind_name(symbol: Symbol) -> &'static str {
+    match symbol {
+        Symbol::Function(_) => "function",
+        Symbol::Static(_) => "static",
+        Symbol::ThreadLocal(_) => "thread local",
+        Symbol::Runtime(_) => "runtime",
+        Symbol::Marker(_) => "marker",
+        Symbol::Recipe(_) => "recipe",
+        Symbol::Thunk(_) => "thunk",
+        Symbol::Descriptors(_) => "descriptors",
+        Symbol::Shortcut(_) => "shortcut",
+    }
+}
+
 fn part_name(part: Part) -> &'static str {
     match part {
         Part::Text => ".text",
@@ -455,7 +503,11 @@ fn part_name(part: Part) -> &'static str {
 }
 
 /// Gives each item its place in its part, in the objects' order.
-fn measure(objects: &[Object]) -> Result<(HashMap<u128, Place>, Sizes), Error> {
+fn measure(
+    objects: &[Object],
+    kept: &Kept,
+    code_alignment: u64,
+) -> Result<(HashMap<u128, Place>, Sizes), Error> {
     let empty = Extent { size: 0, align: 1 };
     let mut sizes = Sizes {
         text: empty,
@@ -468,6 +520,9 @@ fn measure(objects: &[Object]) -> Result<(HashMap<u128, Place>, Sizes), Error> {
     for object in objects {
         for batch in object.batches() {
             for definition in batch.definitions() {
+                if !kept.has(definition.symbol()) {
+                    continue;
+                }
                 let name = definition.declaration().name();
                 let contents = definition.contents();
                 let part = match part_of(contents) {
@@ -475,7 +530,7 @@ fn measure(objects: &[Object]) -> Result<(HashMap<u128, Place>, Sizes), Error> {
                     None => return Err(Error::ThreadLocal(name.clone())),
                 };
                 let align = match part {
-                    Part::Text => CODE_ALIGNMENT,
+                    Part::Text => code_alignment,
                     _ => contents.align().max(1),
                 };
                 if align & (align - 1) != 0 || align > SECTION_ALIGNMENT {
@@ -505,6 +560,80 @@ fn measure(objects: &[Object]) -> Result<(HashMap<u128, Place>, Sizes), Error> {
         }
     }
     Ok((places, sizes))
+}
+
+/// Which items the image keeps: all, or only those that the start reaches.
+#[derive(Drop)]
+struct Kept {
+    all: bool,
+    reached: HashMap<u128, bool>,
+}
+
+impl Kept {
+    fn has(&self, symbol: Symbol) -> bool {
+        self.all || self.reached.contains_key(&symbol.key())
+    }
+}
+
+/// With `prunes`, the items that `Runtime::Start` reaches through code's relocations and
+/// statics' pointers, transitively. A function's thunk and body are kept or dropped together:
+/// the thunk runs on into the body, which lies just after it (`define_shared_entry` makes the
+/// thunk an empty label), so nothing else need refer to the body. Every other definition stands
+/// alone. Symbols that no item defines, such as imports and markers, are reached but have
+/// nothing to follow.
+fn keep(objects: &[Object], prunes: bool) -> Kept {
+    let mut reached = HashMap::new();
+    if !prunes {
+        return Kept { all: true, reached };
+    }
+    // Each entry is kept whole: a thunk with its body, or one definition.
+    let mut members: Vec<Vec<&Definition>> = Vec::new();
+    let mut member_of: HashMap<u128, usize> = HashMap::new();
+    for object in objects {
+        for batch in object.batches() {
+            let definitions = batch.definitions();
+            let mut at = 0;
+            while at < definitions.len() {
+                let index = members.len();
+                let mut entry = vec![&definitions[at]];
+                if let Symbol::Thunk(id) = definitions[at].symbol() {
+                    if at + 1 < definitions.len() && definitions[at + 1].symbol() == Symbol::Function(id) {
+                        entry.push(&definitions[at + 1]);
+                        at += 1;
+                    }
+                }
+                for definition in &entry {
+                    member_of.insert(definition.symbol().key(), index);
+                }
+                members.push(entry);
+                at += 1;
+            }
+        }
+    }
+    let mut followed = vec![false; members.len()];
+    let mut pending = vec![Symbol::Runtime(Runtime::Start).key()];
+    while let Some(key) = pending.pop() {
+        reached.insert(key, true);
+        let index = match member_of.get(&key) {
+            Some(index) => *index,
+            None => continue,
+        };
+        if followed[index] {
+            continue;
+        }
+        followed[index] = true;
+        for definition in &members[index] {
+            reached.insert(definition.symbol().key(), true);
+            let contents = definition.contents();
+            for relocation in contents.relocations() {
+                pending.push(relocation.target().key());
+            }
+            for pointer in contents.pointers() {
+                pending.push(pointer.target().key());
+            }
+        }
+    }
+    Kept { all: false, reached }
 }
 
 /// Each object's imports are defined, with the interface that the object was compiled against.
@@ -538,11 +667,14 @@ fn check_imports(objects: &[Object], places: &HashMap<u128, Place>) -> Result<()
 }
 
 /// The allowed functions that some code or pointer refers to, in the order of `ALLOWED`.
-fn used_imports(objects: &[Object], places: &HashMap<u128, Place>) -> Vec<usize> {
+fn used_imports(objects: &[Object], places: &HashMap<u128, Place>, kept: &Kept) -> Vec<usize> {
     let mut wanted = vec![false; imports::ALLOWED.len()];
     for object in objects {
         for batch in object.batches() {
             for definition in batch.definitions() {
+                if !kept.has(definition.symbol()) {
+                    continue;
+                }
                 let contents = definition.contents();
                 for relocation in contents.relocations() {
                     note_import(&mut wanted, relocation.target(), places);

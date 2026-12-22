@@ -11,3 +11,6 @@ B01,reference,m0-handwritten,merged,1024,1,1,ok,pass,,"not Rattle: M0 loader tes
 B01,reference,m0-handwritten,short-tail,648,1,1,deviates,pass,,"not Rattle: last SizeOfRawData unaligned"
 B01,Rattle,rattle-win64-44e0f802,baseline,38912,4,4,ok,pass,b1bb0ff44c5417d3,"exit42.rt, --unproved --baseline; ~32 KB is runtime _table_* routines; page routines always linked"
 B02,Rattle,rattle-win64-44e0f802,baseline,139776,4,332,ok,pass,9e24d6bf4fa2d41a,"hello.rt via std::io, --unproved --baseline"
+B01,Rattle,rattle-win64-c3fa9a3b,Oz,1024,1,2,ok,pass,42a8f51e80ba43fe,"exit42.rt -Oz: reachability, packed code, .rdata merged into .text; no .reloc"
+B02,Rattle,rattle-win64-c3fa9a3b,Oz,125952,3,332,ok,pass,2388b6e16cd27598,"hello.rt (std::io) -Oz; heap 68 KB + table runtime 33 KB"
+B02,Rattle,rattle-win64-c3fa9a3b,Oz-raw,34816,3,11,ok,pass,1b1f8722a15f95a6,"hello_raw.rt (write system call, as hello.c) -Oz; table runtime 29 KB"

@@ -234,7 +234,8 @@ pub fn link_inputs(
 fn link_win64(arguments: &Arguments<'_>, needed: Vec<Object>, pool: &Pool) -> Result<(), String> {
     let (limits, config) = (arguments.limits, arguments.runtime());
     let stack = arguments.win64_stack();
-    let linked = match codegen::link_program_win64(needed, arguments.crate_name, limits, config, stack, pool) {
+    let for_size = arguments.is_for_size;
+    let linked = match codegen::link_program_win64(needed, arguments.crate_name, limits, config, stack, for_size, pool) {
         Ok(linked) => linked,
         Err(codegen::Win64Error::Build(error)) => return Err(link_error(arguments, &error)),
         Err(codegen::Win64Error::Pe(error)) => return Err(pe_error(arguments, &error)),

@@ -8,7 +8,7 @@ Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
 | M0 — standalone loader test | **Done, verified on Windows 10 x64** |
 | M1 — real Rattle `main` → PE32+ | **Done, verified on Windows 10 x64**: exit0/42/255, compute → 56, overflow → 0x80000003 |
 | M2 — stdout, data, pages | **`hello.rt` verified on Windows 10 x64**: exact bytes `Rattle Win64\r\n` to a pipe and to the console, exit 0. Pages via `VirtualAlloc`/`VirtualFree`; thread locals as the one thread's zeroed data |
-| `-Oz`, benchmarks B01–B05 | C baselines for B01/B02 measured: C_min = 1024 B each ([bench/size/SIZE_REPORT.md](bench/size/SIZE_REPORT.md)) |
+| `-Oz`, benchmarks B01–B05 | **`-Oz` step 1 (linker) done**: B01 = **1024 B, ties C_min**; B02 = 34816 B (`hello_raw`) / 125952 B (`hello`, `std::io`) vs C_min 1024 B. B03–B05 not started |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
 
@@ -180,8 +180,35 @@ Compiler sha256 `44e0f802…92be6`. All tests rebuilt and run on Windows 10 x64:
 
 `pecheck.py` OK for all; no Linux-form prologue. The exits grew by 512 B: every image now links the page routines and imports `VirtualAlloc`/`VirtualFree`, used or not. Not yet checked: that each of `hello`'s framed functions has its `.pdata` entry (332 entries; the map lists 1127 `.text` items, many of them zero-sized labels and frameless table routines).
 
+## `-Oz`, step 1: the linker (2026-12-22)
+
+`-Oz` (in `cli/src/arguments.rt`, beside `-O3` and `--baseline`) builds with the baseline generator, as `--baseline` does, so its objects are the baseline ones (`NAME.win64.rto`); only the link differs. It needs `--target x86_64-windows-nocrt` (`-Oz` alone is refused), and conflicts with `-O3` and `--baseline`. The profile is not yet written into objects, since it doesn't change them.
+
+In `pe::link`, `Options.prunes` turns on three things:
+
+1. **Reachability.** Only what `Runtime::Start` reaches through code relocations and static pointers is linked; imports, `.pdata` and explicit `UNWIND_INFO` of dropped routines go too. A function's thunk and body are one unit, because the thunk (often an empty label, `define_shared_entry`) runs on into the body, which nothing else names. The first version dropped bodies whose labels it kept: `hello` printed its bytes, then faulted (0xC0000005) jumping into the next item. The second kept whole `object::groups`, which was safe but kept descriptors and their absolute pointers (and so `.reloc`). The map now names each symbol's kind (`[thunk]`, `[function]`, …) to make such cases visible.
+2. **Packed code.** Functions are aligned to 1, not 16: `Contents::Code` asks no alignment, and Win64 asks it only of unwind data.
+3. **Merged `.rdata`.** `.rdata` (constants, imports, IAT, unwind, `.pdata`) follows the code in `.text`, as `/merge:.rdata=.text` does in the 1024 B C baseline. This makes read-only data executable too, the same trade-off as that C build. `.data` stays separate and virtual-only.
+
+Results (Windows 10 x64, all PASS; `pecheck.py` OK; `pdata_cover.py` OK):
+
+| test | `--baseline` | `-Oz` | `-Oz` sha256 prefix |
+| --- | ---: | ---: | --- |
+| exit0 / exit42 / exit255 | 38912 | **1024** | 9a18dde7… / 42a8f51e… / 06652d4c… |
+| overflow | 38912 | 1536 | 3265ab35… |
+| compute | 39936 | 33792 | 076e6e91… |
+| hello (`std::io`) | 139776 | 125952 | 2388b6e1… |
+| hello_raw (`std::os::linux::write`) | 41472 | 34816 | 1b1f8722… |
+
+The `-Oz` exits have no `.reloc` (nothing absolute is left), which `pecheck.py` notes. ASLR still applies: with `DYNAMIC_BASE` and no fixups to apply, the loader can place the image anywhere. **Not yet done:** a Windows run that proves a load away from the preferred base (spec §7) for an image that has relocations (`hello`, 13 DIR64).
+
+`hello_raw.rt` is B02 at the level of `hello.c`: the `write` system call in a loop, with the same short-write, zero-write and error handling, no `std::io`, no heap.
+
+**Where B02's bytes go.** In `hello_raw` -Oz, 29 KB of the 34 KB are the table runtime (`_table_0` … `_table_114`, `_table_built_in`). Any generic function in baseline code (here `as_ptr`, `len`, `split_at`, range indexing, all reached from `std::os::linux::write`) is built from a recipe at start-up, and `_table_built_in` points to every table routine, so reaching one keeps all. In `hello`, `std::io` adds the heap (68 KB). The linker can't remove these: they are reached. Closing the gap to 1024 B needs the code generator (spec §8.2 step 4): specialize generic functions under `-Oz` so that the table runtime isn't reached, or split `_table_built_in` so that only the table routines that recipes use are kept.
+
 ## Next steps
 
-1. Check `.pdata` coverage in `hello.exe` function by function (a `pecheck.py` mode that disassembles each map item's first bytes).
-2. `-Oz`: link only the runtime routines and `_table_*` routines that are referenced (B01 is 38912 B, of which ~32 KB is unused tables), then measure B01/B02 again.
-3. B03–B05.
+1. B02: remove the table runtime from programs that only use simple generics. Options: (a) specialize baseline generics under `-Oz`; (b) make `_table_built_in` per program, keeping only the routines that the linked recipes use; (c) audit the optimizing (`-O3`) generator for Win64, which already specializes, and base `-Oz` on it.
+2. Prove a load away from the preferred base on Windows for an image with relocations.
+3. Audit frameless routines (`_table_*`, byte routines) for `rsp` changes before calls, which would need unwind data.
+4. B03–B05 (GUI, WGL).

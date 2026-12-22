@@ -392,6 +392,7 @@ pub fn link_program_win64(
     limits: CompilationConfig,
     config: RuntimeConfig,
     stack: u64,
+    for_size: bool,
     pool: &Pool,
 ) -> Result<pe::Linked, Win64Error> {
     let fills = match fills::unproved(&[fills::holders(&objects, pool)]) {
@@ -412,6 +413,7 @@ pub fn link_program_win64(
         stack_commit: stack,
         unwind: runtime::win64::unwind(&calls),
         frames: Some(win64_frames()),
+        prunes: for_size,
     };
     let linked = pe::link(&objects, &options);
     std::mem::forget(objects);

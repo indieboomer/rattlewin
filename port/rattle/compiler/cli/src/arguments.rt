@@ -58,7 +58,7 @@ options:
   --image FILE              what the system's linker made of the imports, foreign code and libc
   --target TARGET           x86_64-linux (the default), or x86_64-windows-nocrt for a PE32+
                             executable with no C runtime; that one is experimental, and takes
-                            only `build --unproved --baseline`
+                            only `build --unproved --baseline` (or `-Oz`)
   --axiom PATH              let a verdict with an --image take the contracts of the foreign
                             functions in a crate or MODULE::*, or of this one, as axioms
   --axiom MODULE.NAME       let proofs use Prim.Axiom.lem, Prim.Axiom.ac or an axiom of a --logic;
@@ -100,6 +100,8 @@ code, inlines small functions and allocates registers, and compiles quickly:
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
   --baseline       use only the baseline generator, for bootstrapping and testing the compiler;
                    object then takes the crate's ROOT
+  -Oz              with x86_64-windows-nocrt, the baseline generator, and a link that keeps only
+                   what the start reaches; experimental
 
 the limit, which has to be the same in every step for one program:
   --max-type-depth COUNT          how deeply types can nest by value, and how long a chain of
@@ -231,6 +233,8 @@ pub struct Arguments<'a> {
     pub unproved_modules: Vec<&'a str>,
     pub bodies: Vec<&'a str>,
     level: Option<Level>,
+    /// `-Oz`: the baseline generator, linked for size.
+    pub is_for_size: bool,
     pub fuel: Option<u32>,
     pub is_whole_program: bool,
     pub limits: CompilationConfig,
@@ -265,6 +269,7 @@ impl<'a> Arguments<'a> {
             export_output: None,
             image: None,
             target: Target::Linux,
+            is_for_size: false,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
             logic: Vec::new(),
@@ -500,6 +505,9 @@ impl<'a> Arguments<'a> {
     /// What Win64 doesn't support yet is refused here, before any work.
     fn check_target(&self) -> Result<(), String> {
         if self.target == Target::Linux {
+            if self.is_for_size {
+                return Err(String::from("error: `-Oz` needs `--target x86_64-windows-nocrt` for now"));
+            }
             return Ok(());
         }
         if !matches!(self.step, Step::Build | Step::Object) {
@@ -508,7 +516,7 @@ impl<'a> Arguments<'a> {
             ));
         }
         if !matches!(self.level, Some(Level::Baseline)) {
-            return Err(String::from("error: `--target x86_64-windows-nocrt` needs `--baseline`"));
+            return Err(String::from("error: `--target x86_64-windows-nocrt` needs `--baseline` or `-Oz`"));
         }
         if self.image.is_some() {
             return Err(String::from(
@@ -622,10 +630,16 @@ impl<'a> Arguments<'a> {
     }
 
     fn set_level(&mut self, word: &str) -> Result<(), String> {
-        let level = parse_level(word)?;
         if self.level.is_some() {
-            return Err(String::from("error: a step takes only one of `-O3` and `--baseline`"));
+            return Err(String::from("error: a step takes only one of `-O3`, `-Oz` and `--baseline`"));
         }
+        if word == "-Oz" {
+            // For now `-Oz` changes only the link, so its objects are the baseline's.
+            self.is_for_size = true;
+            self.level = Some(Level::Baseline);
+            return Ok(());
+        }
+        let level = parse_level(word)?;
         self.level = Some(level);
         Ok(())
     }

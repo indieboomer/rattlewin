@@ -1,6 +1,6 @@
 # Size report
 
-Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle has first, unoptimized B01 and B02 results.**
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle B01 at `-Oz` ties C_min; B02 is far behind.**
 
 ## C_min so far
 
@@ -37,7 +37,12 @@ The short-tail layout keeps NX, ASLR, unwind data and imports. It breaks only th
 
 | benchmark | Rattle profile | bytes | C_min | ratio | Windows 10 |
 | --- | --- | ---: | ---: | ---: | --- |
-| B01 (`tests/win64/exit42.rt`) | `--unproved --baseline`, no size work | 38912 | 1024 | 38.0× | exit 42, PASS |
-| B02 (`tests/win64/hello.rt`) | `--unproved --baseline`, no size work, via `std::io` | 139776 | 1024 | 136.5× | exact bytes, exit 0, PASS |
+| B01 (`tests/win64/exit42.rt`) | `--baseline` | 38912 | 1024 | 38.0× | exit 42, PASS |
+| B01 (`tests/win64/exit42.rt`) | **`-Oz`** | **1024** | 1024 | **1.00× (tie)** | exit 42, PASS |
+| B02 (`tests/win64/hello.rt`, `std::io`) | `--baseline` | 139776 | 1024 | 136.5× | exact bytes, exit 0, PASS |
+| B02 (`tests/win64/hello.rt`, `std::io`) | `-Oz` | 125952 | 1024 | 123.0× | exact bytes, exit 0, PASS |
+| B02 (`tests/win64/hello_raw.rt`, `write` call) | `-Oz` | 34816 | 1024 | 34.0× | exact bytes, exit 0, PASS |
 
-These are M1/M2 baselines, not `-Oz` results. B02 goes through `std::io` and the heap, which a minimal program wouldn't need. About 32 KB of the 38 KB is the runtime's `_table_*` routines, linked whether used or not. Removing them is the first `-Oz` step.
+B01 at `-Oz` is a header block plus one 512 B block holding code, constants, imports, unwind data and `.pdata` (184 B of code, `.rdata` merged into `.text` as in the C baseline). It ties C_min; beating it needs a layout outside the PE format's letter (see above), which is the owner's decision.
+
+B02's gap is the table runtime (29 KB), which baseline code reaches as soon as it uses a generic function, and for `hello.rt` the heap that `std::io` uses (68 KB). The linker can't drop what is reached; the next `-Oz` steps are in the code generator ([WIN64_STATUS.md](../../WIN64_STATUS.md)).

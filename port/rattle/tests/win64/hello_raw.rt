@@ -1,0 +1,25 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! B02 at the system call, as `bench/size/c/hello.c` is at `WriteFile`: writes exactly
+//! "Rattle Win64\r\n" to standard output and exits 0. It writes again after a short write, and
+//! exits 1 if a write fails or writes nothing. `std::os::linux::write` makes the `write` system
+//! call, whose Win64 routine is `WriteFile` to `GetStdHandle(STD_OUTPUT_HANDLE)`.
+
+use std::os::linux;
+
+const MESSAGE: &[u8] = b"Rattle Win64\r\n";
+
+fn main() -> u8
+    always io { specs.Kept specs.Anything io.log }
+{
+    let mut written = 0;
+    while written < MESSAGE.len() {
+        let wrote = linux::write(1, &MESSAGE[written..]);
+        if wrote <= 0 {
+            return 1;
+        }
+        written += wrote as usize;
+    }
+    0
+}
