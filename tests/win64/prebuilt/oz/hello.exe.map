@@ -1,10 +1,9 @@
 00001000        0 .text         hello::main [thunk]
 00001000       99 .text         hello::main [function]
-00001210       14 .rdata        hello::MESSAGE::string-0 [static]
-00001070      125 .text         _start [runtime]
-000010f0        3 .text         _overflow [runtime]
-00002000 268435584 .data(zeros)  _settings [runtime]
-00001100      262 .text         _write [runtime]
+00001120       14 .rdata        hello::MESSAGE::string-0 [static]
+00001063       72 .text         _start [runtime]
+000010ab        3 .text         _overflow [runtime]
+000010ae      111 .text         _write [runtime]
 import KERNEL32.dll!ExitProcess
 import KERNEL32.dll!GetStdHandle
 import KERNEL32.dll!WriteFile

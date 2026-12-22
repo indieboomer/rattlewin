@@ -1,6 +1,5 @@
 00001000        0 .text         generic::main [thunk]
 00001000       26 .text         generic::main [function]
-00001020      125 .text         _start [runtime]
-000010a0        3 .text         _overflow [runtime]
-00002000 268435584 .data(zeros)  _settings [runtime]
+0000101a       72 .text         _start [runtime]
+00001062        3 .text         _overflow [runtime]
 import KERNEL32.dll!ExitProcess

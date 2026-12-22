@@ -44,7 +44,7 @@ pub fn write_executable(
     let message = match proved::build(arguments, program, config::of(arguments), pool) {
         Ok(mut built) => {
             if let Some(code) = built.win64.take() {
-                return steps::write_win64(arguments, code);
+                return steps::write_win64(arguments, code, crossings_of(bodies));
             }
             return disk::write_executable(arguments.output, &built.bytes);
         }
@@ -59,6 +59,31 @@ pub fn write_executable(
         return Err(message);
     }
     Err(format!("{message}\n{FOR_FOREIGN_CODE}"))
+}
+
+/// Each crossing's constant, which the Win64 link makes the adapters from. O3 leaves them out,
+/// since no code refers to them, so they are read from the MIR.
+#[never_panics]
+fn crossings_of(bodies: &[Bodies]) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    'crates: for it in bodies {
+        'declarations: for declared in it.declarations() {
+            let mir::Declaration::Static(item) = declared.declaration.get() else {
+                continue;
+            };
+            let mir::Constant::Aggregate(_, _, fields) = item.initial else {
+                continue;
+            };
+            let Some(bytes) = fields.as_bytes() else {
+                continue;
+            };
+            if !adapters::is_crossing(declared.id, bytes) {
+                continue;
+            }
+            found.push(bytes.to_vec());
+        }
+    }
+    found
 }
 
 #[never_panics]

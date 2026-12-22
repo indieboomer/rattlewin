@@ -30,6 +30,8 @@ CRT_PATTERNS = (
 )
 
 DEFAULT_ALLOW = {"KERNEL32.dll": None}  # None: any function of that DLL
+# A program for the GUI subsystem (2) may also draw: windows, GDI and OpenGL, as the linker allows.
+GUI_ALLOW = {"USER32.dll": None, "GDI32.dll": None, "OPENGL32.dll": None}
 
 DIR_NAMES = [
     "Export", "Import", "Resource", "Exception", "Security", "BaseReloc", "Debug", "Architecture",
@@ -200,6 +202,8 @@ def check(path: str, allow: dict, allow_short_tail: bool = False) -> dict:
         if any(p in low for p in CRT_PATTERNS):
             problems.append(f"CRT import: {dll}")
         allowed = {k.lower(): v for k, v in allow.items()}
+        if pe.subsystem == 2 and allow is DEFAULT_ALLOW:
+            allowed.update({k.lower(): v for k, v in GUI_ALLOW.items()})
         if low not in allowed:
             problems.append(f"DLL not allowed: {dll}")
         elif allowed[low] is not None:
@@ -291,7 +295,7 @@ def check(path: str, allow: dict, allow_short_tail: bool = False) -> dict:
 
 def parse_allow(items: list[str]) -> dict:
     if not items:
-        return dict(DEFAULT_ALLOW)
+        return DEFAULT_ALLOW
     allow: dict = {}
     for item in items:
         dll, _, funcs = item.partition(":")

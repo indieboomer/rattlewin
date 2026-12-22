@@ -1,0 +1,336 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Adapters between our calling convention and the Microsoft x64 convention, for a program that
+//! runs on Windows with no C runtime. An import is called through its slot in the IAT, and an
+//! `extern "C" fn` can be called by Windows, as a window procedure is.
+//!
+//! Windows passes the first four arguments by position, in `rcx`, `rdx`, `r8` and `r9`, or in
+//! `xmm0`-`xmm3` if they are floats, and the rest on the stack above 32 bytes of shadow space. It
+//! answers in `rax`, or in `xmm0` for a float. Only values of up to 8 bytes cross here: numbers,
+//! `bool`, `char`, pointers and small `#[repr(C)]` structs, each in one word, as Windows passes
+//! them. A slice is two of them. Anything larger is refused, so pass a pointer to it.
+//!
+//! Each adapter opens its frame as Rattle code does on Win64, so the linker gives it the same
+//! unwind data, and keeps nothing below `rsp`. Windows keeps `rbx`, `rbp`, `rdi`, `rsi`,
+//! `r12`-`r15` and `xmm6`-`xmm15`, which covers what Rattle code keeps. So an import's adapter
+//! saves nothing. An entry saves what Windows wants kept and Rattle code may change, and sets the
+//! registers that Rattle code relies on, as the start does.
+
+use crate::classes::Value;
+use crate::plan::{Piece, Plan, Slot, aligned};
+use assembler::AluOp::{And, Cmp};
+use assembler::Instruction::{
+    Alu, CallIndirect, FromXmm, Lea, Mov, Ret, SignExtend, Store, ToXmm, ZeroExtend,
+};
+use assembler::Register::{R8, R9, R11, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
+use assembler::RelativeOp::{Call, JumpIf, LoadAddress};
+use assembler::Source::{Imm, Mem, Reg};
+use assembler::Width::{Bits8, Bits16, Bits32, Bits64};
+use assembler::{Address, Assembler, Condition, Precision, Register, Xmm};
+use base::ItemId;
+use object::{Code, Runtime, Symbol};
+
+/// The space that a caller leaves below a callee's stack arguments.
+const SHADOW_BYTES: u64 = 32;
+
+/// The positional registers of Windows' first four words.
+const WINDOWS_WORDS: [Register; 4] = [Rcx, Rdx, R8, R9];
+
+/// Our word registers, in order.
+const OUR_WORDS: [Register; 6] = [Rdi, Rsi, Rdx, Rcx, R8, R9];
+
+/// Our convention gives floats eight registers.
+const OUR_FLOATS: usize = 8;
+
+/// The registers that Windows wants kept, that an entry changes or that Rattle code may change.
+const ENTRY_KEPT: [Register; 5] = [Rbx, Rdi, Rsi, R14, R15];
+
+/// `xmm6`-`xmm15`, which Windows wants kept whole.
+const ENTRY_KEPT_XMM: u8 = 10;
+
+/// Rattle calls this, and it calls the function in an IAT slot, or else its own first argument.
+pub fn call(plan: &Plan, slot: Option<ItemId>) -> Option<Code> {
+    let pieces = pieces(plan)?;
+    let result = result(plan)?;
+    let count = pieces.len() as u64;
+    let outgoing = SHADOW_BYTES + 8 * count.saturating_sub(4);
+    // Our argument words and floats, saved, so that filling Windows' registers clobbers nothing.
+    let saved = outgoing;
+    let frame = aligned(saved + 8 * (OUR_WORDS.len() + OUR_FLOATS) as u64);
+    if frame > i32::MAX as u64 / 2 {
+        return None;
+    }
+
+    let mut asm = Assembler::new();
+    open_frame(&mut asm);
+    asm.emit(Lea(Rax, at(Rsp, -(frame as i32))));
+    asm.emit(Alu(And, Rax, Imm(-16)));
+    asm.emit(Alu(Cmp, Rax, Reg(R15)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+    asm.emit(Mov(Rsp, Reg(Rax)));
+
+    // Only the registers that carry an argument, and `rdi` when it holds the pointer to call.
+    let (mut words, mut floats) = ([slot.is_none(), false, false, false, false, false], [false; OUR_FLOATS]);
+    for piece in &pieces {
+        match piece.ours {
+            Slot::Word(index) if (index as usize) < OUR_WORDS.len() => words[index as usize] = true,
+            Slot::Float(index) if (index as usize) < OUR_FLOATS => floats[index as usize] = true,
+            _ => {}
+        }
+    }
+    for index in 0..OUR_WORDS.len() {
+        if words[index] {
+            asm.emit(Store(Bits64, at(Rsp, saved as i32 + 8 * index as i32), OUR_WORDS[index]));
+        }
+    }
+    for index in 0..OUR_FLOATS {
+        if floats[index] {
+            asm.emit(FromXmm(Precision::Double, Rax, xmm(index as u8)));
+            asm.emit(Store(Bits64, our_float(saved, index as u8), Rax));
+        }
+    }
+
+    for position in 0..pieces.len() {
+        let piece = pieces[position];
+        let source = ours_at(saved, piece.ours);
+        if position < 4 && piece.value.is_float {
+            asm.emit(Mov(Rax, Mem(source)));
+            asm.emit(ToXmm(xmm(position as u8), Rax));
+        } else if position < 4 {
+            asm.emit(Mov(WINDOWS_WORDS[position], Mem(source)));
+        } else {
+            asm.emit(Mov(Rax, Mem(source)));
+            let place = SHADOW_BYTES as i32 + 8 * (position as i32 - 4);
+            asm.emit(Store(Bits64, at(Rsp, place), Rax));
+        }
+    }
+
+    match slot {
+        Some(id) => {
+            asm.refer(LoadAddress(R11), Symbol::Static(id));
+            asm.emit(Mov(R11, Mem(at(R11, 0))));
+        }
+        None => asm.emit(Mov(R11, Mem(at(Rsp, saved as i32)))),
+    }
+    asm.emit(CallIndirect(R11));
+
+    // Windows leaves the bits above a narrow result undefined, and Rattle wants them set.
+    if let Some(value) = result {
+        if !value.is_float {
+            extend(&mut asm, Rax, value);
+        }
+    }
+    close_frame(&mut asm);
+    asm.finish().ok()
+}
+
+/// Windows calls this, and it calls a Rattle function. `margin` and `reserve` place Rattle's
+/// stack limit as the start does: `rbx` is `margin` above the thread's `StackLimit`, and `r15` is
+/// `reserve` above `rbx`.
+pub fn entry(plan: &Plan, function: ItemId, margin: i32, reserve: i32) -> Option<Code> {
+    let pieces = pieces(plan)?;
+    let result = result(plan)?;
+    let (ours_stack, _) = plan.arguments.stack_bytes();
+    let outgoing = aligned(ours_stack);
+    // From `rsp` up: our stack arguments, Windows' four registers and four floats, the kept
+    // registers, then `xmm6`-`xmm15`, 16-byte aligned.
+    let given = outgoing;
+    let kept = given + 8 * 8;
+    let kept_xmm = aligned(kept + 8 * ENTRY_KEPT.len() as u64);
+    let frame = kept_xmm + 16 * ENTRY_KEPT_XMM as u64;
+    if frame > i32::MAX as u64 / 2 {
+        return None;
+    }
+
+    let mut asm = Assembler::new();
+    open_frame(&mut asm);
+    asm.emit(Lea(Rax, at(Rsp, -(frame as i32))));
+    asm.emit(Alu(And, Rax, Imm(-16)));
+    asm.emit(Mov(Rsp, Reg(Rax)));
+    for index in 0..ENTRY_KEPT.len() {
+        asm.emit(Store(Bits64, at(Rsp, kept as i32 + 8 * index as i32), ENTRY_KEPT[index]));
+    }
+    for index in 0..ENTRY_KEPT_XMM {
+        asm.append(&raw(store_xmm(6 + index, kept_xmm as u32 + 16 * index as u32)));
+    }
+    for index in 0..4 {
+        asm.emit(Store(Bits64, at(Rsp, given as i32 + 8 * index as i32), WINDOWS_WORDS[index]));
+        asm.emit(FromXmm(Precision::Double, Rax, xmm(index as u8)));
+        asm.emit(Store(Bits64, at(Rsp, given as i32 + 32 + 8 * index as i32), Rax));
+    }
+
+    // As the start: rbx = StackLimit + margin, r15 = rbx + reserve, r14 = 0.
+    asm.append(&raw(vec![0x65, 0x48, 0x8b, 0x1c, 0x25, 0x10, 0x00, 0x00, 0x00])); // mov rbx, gs:[0x10]
+    asm.emit(Lea(Rbx, at(Rbx, margin)));
+    asm.emit(Lea(R15, at(Rbx, reserve)));
+    asm.emit(Mov(R14, Imm(0)));
+    asm.emit(Alu(Cmp, Rsp, Reg(R15)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+
+    // Stack arguments first, while the word registers are free to carry them.
+    for position in 0..pieces.len() {
+        let piece = pieces[position];
+        let source = theirs_at(given, position);
+        match piece.ours {
+            Slot::Stack(offset) if offset <= i32::MAX as u64 / 2 => {
+                load(&mut asm, Rax, source, piece.value);
+                asm.emit(Store(Bits64, at(Rsp, offset as i32), Rax));
+            }
+            Slot::Stack(_) => return None,
+            Slot::Float(index) => {
+                asm.emit(Mov(Rax, Mem(source)));
+                asm.emit(ToXmm(xmm(index), Rax));
+            }
+            Slot::Word(_) => {}
+        }
+    }
+    for position in 0..pieces.len() {
+        let piece = pieces[position];
+        if let Slot::Word(index) = piece.ours {
+            let register = OUR_WORDS[(index as usize).min(OUR_WORDS.len() - 1)];
+            load(&mut asm, register, theirs_at(given, position), piece.value);
+        }
+    }
+    asm.refer(Call, Symbol::Function(function));
+    if let Some(value) = result {
+        if !value.is_float {
+            extend(&mut asm, Rax, value);
+        }
+    }
+
+    for index in 0..ENTRY_KEPT_XMM {
+        asm.append(&raw(load_xmm(6 + index, kept_xmm as u32 + 16 * index as u32)));
+    }
+    for index in 0..ENTRY_KEPT.len() {
+        asm.emit(Mov(ENTRY_KEPT[index], Mem(at(Rsp, kept as i32 + 8 * index as i32))));
+    }
+    close_frame(&mut asm);
+    asm.finish().ok()
+}
+
+/// The arguments by position, each one word. Refuses larger values.
+fn pieces(plan: &Plan) -> Option<Vec<Piece>> {
+    let mut all = Vec::new();
+    for &piece in plan.arguments.as_slice() {
+        if piece.value.is_large() || piece.value.size > 8 {
+            return None;
+        }
+        all.push(piece);
+    }
+    Some(all)
+}
+
+/// The result, if it isn't `()`. Refuses one of more than a word.
+fn result(plan: &Plan) -> Option<Option<Value>> {
+    if plan.returned.is_large() || plan.returned.size > 8 {
+        return None;
+    }
+    match plan.results.as_slice().first() {
+        Some(piece) => Some(Some(piece.value)),
+        None => Some(None),
+    }
+}
+
+/// Where the import's adapter saved one of its own arguments, or where its caller left it.
+fn ours_at(saved: u64, slot: Slot) -> Address {
+    match slot {
+        Slot::Word(index) => at(Rsp, saved as i32 + 8 * index as i32),
+        Slot::Float(index) => our_float(saved, index),
+        // Above the saved `rbp` and the return address.
+        Slot::Stack(offset) => at(Rbp, 16 + offset as i32),
+    }
+}
+
+fn our_float(saved: u64, index: u8) -> Address {
+    at(Rsp, saved as i32 + 8 * (OUR_WORDS.len() as i32 + index as i32))
+}
+
+/// Where Windows left an entry's argument: saved from its register, or above the shadow space.
+fn theirs_at(given: u64, position: usize) -> Address {
+    if position < 4 {
+        return at(Rsp, given as i32 + 8 * position as i32);
+    }
+    at(Rbp, 16 + SHADOW_BYTES as i32 + 8 * (position as i32 - 4))
+}
+
+fn load(asm: &mut Assembler, to: Register, from: Address, value: Value) {
+    asm.emit(Mov(to, Mem(from)));
+    if !value.is_float {
+        extend(asm, to, value);
+    }
+}
+
+/// Some compilers extend a narrow number, and others leave any bits above it.
+fn extend(asm: &mut Assembler, register: Register, value: Value) {
+    let width = match value.size {
+        _ if value.is_bool => return asm.emit(Alu(And, register, Imm(1))),
+        1 => Bits8,
+        2 => Bits16,
+        4 => Bits32,
+        _ => return,
+    };
+    asm.emit(if value.is_signed {
+        SignExtend(register, width)
+    } else {
+        ZeroExtend(register, width)
+    });
+}
+
+/// As Rattle code opens a frame on Win64, so that the linker describes it in `.pdata`.
+fn open_frame(asm: &mut Assembler) {
+    asm.emit(Lea(Rsp, at(Rsp, -8)));
+    asm.emit(Store(Bits64, at(Rsp, 0), Rbp));
+    asm.emit(Mov(Rbp, Reg(Rsp)));
+}
+
+fn close_frame(asm: &mut Assembler) {
+    asm.emit(Mov(Rsp, Reg(Rbp)));
+    asm.emit(Mov(Rbp, Mem(at(Rsp, 0))));
+    asm.emit(Lea(Rsp, at(Rsp, 8)));
+    asm.emit(Ret);
+}
+
+/// `movups [rsp + offset], xmmN`.
+fn store_xmm(n: u8, offset: u32) -> Vec<u8> {
+    xmm_at(0x11, n, offset)
+}
+
+/// `movups xmmN, [rsp + offset]`.
+fn load_xmm(n: u8, offset: u32) -> Vec<u8> {
+    xmm_at(0x10, n, offset)
+}
+
+fn xmm_at(opcode: u8, n: u8, offset: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if n >= 8 {
+        bytes.push(0x44); // REX.R
+    }
+    bytes.push(0x0f);
+    bytes.push(opcode);
+    bytes.push(0x84 | ((n & 7) << 3)); // mod 10, rm 100: [SIB + disp32]
+    bytes.push(0x24); // SIB: base rsp, no index
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes
+}
+
+fn raw(bytes: Vec<u8>) -> Code {
+    Code::new(bytes, Vec::new())
+}
+
+fn xmm(index: u8) -> Xmm {
+    match index {
+        0 => Xmm::Xmm0,
+        1 => Xmm::Xmm1,
+        2 => Xmm::Xmm2,
+        3 => Xmm::Xmm3,
+        4 => Xmm::Xmm4,
+        5 => Xmm::Xmm5,
+        6 => Xmm::Xmm6,
+        _ => Xmm::Xmm7,
+    }
+}
+
+fn at(base: Register, offset: i32) -> Address {
+    Address { base, offset }
+}

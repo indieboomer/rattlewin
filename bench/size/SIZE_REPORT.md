@@ -1,6 +1,6 @@
 # Size report
 
-Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle B01 at `-Oz` ties C_min. B02 at `-Oz` (O3 tuned for size) is 1536 B, one file block more than C.**
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Rattle at `-Oz` ties C_min on B01 and B02 (1024 B each), and builds B03 in 4608 B and B04 in 7680 B, within the spec's budgets and 2.2× C_min. B05 is not built yet.**
 
 ## C_min so far
 
@@ -8,7 +8,9 @@ Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. 
 | --- | ---: | ---: | --- | ---: |
 | B01 Return 42 | 4096 | **1024** | Clang 18 `-Oz` + lld-link 18, `/merge:.rdata=.text /merge:.pdata=.text` | 1536 |
 | B02 Hello World | 6144 | **1024** | same | 1536 |
-| B03–B05 | | — | not built yet | |
+| B03 Win32 window | 10240 | **2048** | Clang 18 `-Oz` + lld-link 18, merged as above, `/subsystem:windows` | — |
+| B04 OpenGL cube | 16384 | **3584** | same | — |
+| B05 | | — | not built yet | |
 
 All C builds count (`bench/size/sizes.csv`). Each:
 
@@ -16,7 +18,8 @@ All C builds count (`bench/size/sizes.csv`). Each:
 - has `.pdata` for every non-leaf function (Clang needs `-fasynchronous-unwind-tables`; without it, `-ffreestanding` builds have **no** unwind data, which would not be an equivalent comparison);
 - has ASLR + NX, and no section that is both writable and executable;
 - rebuilds byte-identically (`/Brepro`; checked by building twice);
-- runs on Windows 10 x64 with exit codes 0/42/255, and B02 writes exactly `Rattle Win64\r\n` to a redirected stdout (`tests/win64/run-hello.ps1`).
+- runs on Windows 10 x64 with exit codes 0/42/255, and B02 writes exactly `Rattle Win64\r\n` to a redirected stdout (`tests/win64/run-hello.ps1`);
+- for B03 and B04 (`bench/size/c/window.c`, `cube.c`, frozen behaviour in their headers, shared with `tests/win64/window.rt` and `cube.rt`) passes `tests/win64/run-window.ps1`, which checks from outside the program the 800 × 600 client area, its pixels (B03's fill color; B04's clear color in a corner and changing faces at the center) and exit code 0 after Esc and after a close (WM_CLOSE, as the X button sends). B03 and B04 import also from USER32, GDI32 and OPENGL32, which the spec allows for them. MSVC builds of them are not made yet.
 
 Build: `bench\size\build-c-msvc.cmd` (Windows, VS 18 / MSVC 19.51) and `bench/size/build-c-clang.sh` (build container, `SRC_DIR=/host/bench/size`).
 
@@ -56,4 +59,14 @@ B02's gap is the table runtime, which baseline code reaches as soon as it uses a
 
 `-O3` (compiler `rattle-win64-52e38c23`, frames with a reserved `rbp`) specializes all generics. That takes `hello.rt` from 126 KB to 47 KB. Its link does not prune yet, so every image keeps the ~32 KB table runtime. An `-Oz` profile on top of O3 is the next step for B02 ([WIN64_STATUS.md](../../WIN64_STATUS.md)).
 
+| B02 (`tests/win64/hello.rt`, `std::io`) | **`-Oz` (O3), `1cc3c735`** | **1024** | 1024 | **1.00× (tie)** | exact bytes, exit 0, PASS |
+| B03 (`tests/win64/window.rt`) | **`-Oz` (O3), `1cc3c735`** | **4608** | 2048 | 2.25× | client 800×600, color, Esc and close exit 0, PASS |
+| B03 (`tests/win64/window.rt`) | `-O3`, `1cc3c735` | 41472 | 2048 | 20.3× | PASS |
+| B04 (`tests/win64/cube.rt`) | **`-Oz` (O3), `1cc3c735`** | **7680** | 3584 | 2.14× | clear color, turning, Esc and close exit 0, PASS |
+| B04 (`tests/win64/cube.rt`) | `-O3`, `1cc3c735` | 47616 | 3584 | 13.3× | PASS |
+
 `-Oz` is now O3 tuned for size (compiler `rattle-win64-d739c44c`); the rows above marked `-Oz` without "(O3)" are the earlier baseline profile, now `-Oz --baseline`. At `-Oz`, `hello.rt` through `std::io` links neither the table runtime nor the heap: 489 B of code, of which the `_write` routine is 262 B. ~140 B of that saves registers around `WriteFile`, and without it B02 would tie C at 1024 B.
+
+**B02 tie** (compiler `rattle-win64-1cc3c735`). Two changes took `hello.rt` from 1536 B to 1024 B. `_write` now keeps only the registers that Rattle's convention needs kept (`rbx`, `rbp`, `r12`-`r15`), which Windows keeps anyway: 262 B → 111 B. And the import tables come last in the section, ending with the descriptors' 20-byte terminator of zeros, which the file leaves out: a section's raw data stops at its last non-zero byte, and the loader fills the rest of its virtual size with zeros, as the PE format specifies. `.text` is 0x210 bytes in memory and 0x1FC on disk.
+
+**B03 and B04.** Of `.text`, the adapters to Microsoft's convention take most: B03 has 2606 B of code, of which 1831 B are 17 adapters, 700 B the program and 75 B the runtime; B04 has 5164 B, of which 3258 B are 31 adapters and 1831 B the program. An adapter opens a Win64 frame, checks the stack, saves the argument registers it reads, fills Windows' registers and calls through the IAT slot (about 100 B each; a window procedure's entry adapter, which saves what Windows keeps, 389 B). Sharing adapters of the same shape, or calling Windows directly from O3 code, would bring both close to C.

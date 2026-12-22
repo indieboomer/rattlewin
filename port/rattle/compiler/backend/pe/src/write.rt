@@ -69,12 +69,16 @@ pub fn write(image: &mut Image, rvas: &Rvas) -> Vec<u8> {
     let mut offset = HEADERS_BYTES;
     let text_size = image.text.len() as u64;
     let rdata_size = image.rdata.len() as u64;
+    // The loader fills a section with zeros past its raw data, so the file leaves out the zeros
+    // that end one, such as the import descriptors' terminator.
+    image.text.truncate(stored_len(&image.text));
+    image.rdata.truncate(stored_len(&image.rdata));
     add(
         &mut headers,
         &mut offset,
         b".text",
         rvas.text,
-        text_size,
+        image.text.len() as u64,
         text_size,
         IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
     );
@@ -85,7 +89,7 @@ pub fn write(image: &mut Image, rvas: &Rvas) -> Vec<u8> {
             &mut offset,
             b".rdata",
             rvas.rdata,
-            rdata_size,
+            image.rdata.len() as u64,
             rdata_size,
             IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
         );
@@ -206,6 +210,15 @@ pub fn write(image: &mut Image, rvas: &Rvas) -> Vec<u8> {
     out.extend_from_slice(&image.relocations);
     pad_to(&mut out, FILE_ALIGNMENT);
     out
+}
+
+/// The length of `bytes` without the zeros that end them.
+fn stored_len(bytes: &[u8]) -> usize {
+    let mut length = bytes.len();
+    while length > 0 && bytes[length - 1] == 0 {
+        length -= 1;
+    }
+    length
 }
 
 /// Adds a section's header. Its bytes start at `offset` in the file, which moves past them.

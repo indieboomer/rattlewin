@@ -6,7 +6,6 @@
 000010d0      450 .text         compute::wide [function]
 000012a0        0 .text         compute::depth [thunk]
 000012a0       19 .text         compute::depth [function]
-000012c0      125 .text         _start [runtime]
-00001340        3 .text         _overflow [runtime]
-00002000 268435584 .data(zeros)  _settings [runtime]
+000012b3       72 .text         _start [runtime]
+000012fb        3 .text         _overflow [runtime]
 import KERNEL32.dll!ExitProcess

@@ -7,15 +7,15 @@
 #   rattle_unmap_pages: rdi = start, rsi = size of a whole mapping from rattle_map_pages; a size
 #                       of 0 does nothing. A refusal leaks the pages, as on Linux.
 #   rattle_remap_pages: always null, which the contract allows ("may give null for no reason").
-#   rsp may have any alignment. Everything but rax, rcx, r11 and flags is preserved, xmm0-15 too:
-#   more than the Linux routines keep, so callers can't tell.
+#   rsp may have any alignment. rbx, rbp and r12-r15 are kept, as a SysV call keeps them; every
+#   other register may change. Rattle's code generators call these routines as SysV functions.
 #
 # Build (build container): tests/win64/shim/build.sh
 
     .intel_syntax noprefix
     .text
 
-    # The frame: 0..31 shadow space, 32..127 xmm0-5, 128..159 rdx, r8, r9, r10.
+    # The frame: 0..31 shadow space. Windows keeps rbx, rbp and r12-r15.
     .macro enter_windows
     push rbp
     .seh_pushreg rbp
@@ -23,30 +23,10 @@
     .seh_setframe rbp, 0
     .seh_endprologue
     and rsp, -16
-    sub rsp, 160
-    movaps [rsp + 32], xmm0
-    movaps [rsp + 48], xmm1
-    movaps [rsp + 64], xmm2
-    movaps [rsp + 80], xmm3
-    movaps [rsp + 96], xmm4
-    movaps [rsp + 112], xmm5
-    mov [rsp + 128], rdx
-    mov [rsp + 136], r8
-    mov [rsp + 144], r9
-    mov [rsp + 152], r10
+    sub rsp, 32
     .endm
 
     .macro leave_windows
-    movaps xmm0, [rsp + 32]
-    movaps xmm1, [rsp + 48]
-    movaps xmm2, [rsp + 64]
-    movaps xmm3, [rsp + 80]
-    movaps xmm4, [rsp + 96]
-    movaps xmm5, [rsp + 112]
-    mov rdx, [rsp + 128]
-    mov r8, [rsp + 136]
-    mov r9, [rsp + 144]
-    mov r10, [rsp + 152]
     lea rsp, [rbp]
     pop rbp
     ret
@@ -128,21 +108,11 @@ rattle_unmap_pages_end:
     # rdi and rsi are the caller's to check.
     .macro preserved base
     expect rbx, 0x1111111111111111, \base + 1
-    expect rdx, 0x2222222222222222, \base + 2
-    expect r8, 0x8888888888888888, \base + 3
-    expect r9, 0x9999999999999999, \base + 4
-    expect r10, 0xAAAAAAAAAAAAAAAA, \base + 5
     expect r12, 0xCCCCCCCCCCCCCCCC, \base + 6
     expect r13, 0xDDDDDDDDDDDDDDDD, \base + 7
     expect r14, 0xEEEEEEEEEEEEEEEE, \base + 8
     expect r15, 0xFFFFFFFFFFFFFFF0, \base + 9
     expect rbp, 0x5555555555555555, \base + 10
-    expect_xmm xmm0, 0x1111111111111111, \base + 11
-    expect_xmm xmm1, 0x8888888888888888, \base + 12
-    expect_xmm xmm2, 0x9999999999999999, \base + 13
-    expect_xmm xmm3, 0xAAAAAAAAAAAAAAAA, \base + 14
-    expect_xmm xmm4, 0xCCCCCCCCCCCCCCCC, \base + 15
-    expect_xmm xmm5, 0xDDDDDDDDDDDDDDDD, \base + 16
     .endm
 
     # Fails with `code` unless VirtualQuery says the page at rdi is in `state`.

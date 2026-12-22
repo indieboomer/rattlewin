@@ -1,6 +1,5 @@
 00001000        0 .text         exit0::main [thunk]
 00001000        3 .text         exit0::main [function]
-00001010      125 .text         _start [runtime]
-00001090        3 .text         _overflow [runtime]
-00002000 268435584 .data(zeros)  _settings [runtime]
+00001003       72 .text         _start [runtime]
+0000104b        3 .text         _overflow [runtime]
 import KERNEL32.dll!ExitProcess

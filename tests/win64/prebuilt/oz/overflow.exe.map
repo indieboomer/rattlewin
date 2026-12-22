@@ -2,7 +2,6 @@
 00001000       44 .text         overflow::main [function]
 00001030        0 .text         overflow::depth [thunk]
 00001030       19 .text         overflow::depth [function]
-00001050      125 .text         _start [runtime]
-000010d0        3 .text         _overflow [runtime]
-00002000 268435584 .data(zeros)  _settings [runtime]
+00001043       72 .text         _start [runtime]
+0000108b        3 .text         _overflow [runtime]
 import KERNEL32.dll!ExitProcess

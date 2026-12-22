@@ -210,16 +210,23 @@ pub fn link_inputs(
     if let Some(path) = arguments.image {
         return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
     }
-    check_needs_no_image(&stored::load_crossings(&inputs, pool)?)?;
+    let crossings = stored::load_crossings(&inputs, pool)?;
+    if arguments.target == Target::Win64NoCrt {
+        // Windows' own DLLs are the foreign code. Each crossing makes an adapter, though no code
+        // refers to its constant.
+        let extra = adapters::crossing_bytes(&crossings);
+        let main = ItemId::root(arguments.crate_name).child("main");
+        let needed = stored::load_reached(&inputs, main, pool)?;
+        parallel::leave(pool, inputs);
+        return link_win64(arguments, needed, extra, pool);
+    }
+    check_needs_no_image(&crossings)?;
 
     let main = ItemId::root(arguments.crate_name).child("main");
     let needed = stored::load_reached(&inputs, main, pool)?;
     parallel::leave(pool, inputs);
 
     let (limits, config) = (arguments.limits, arguments.runtime());
-    if arguments.target == Target::Win64NoCrt {
-        return link_win64(arguments, needed, pool);
-    }
     let program = codegen::link_program(needed, arguments.crate_name, limits, config, pool).map_err(
         |error| link_error(arguments, &error),
     )?;
@@ -231,14 +238,20 @@ pub fn link_inputs(
 
 /// Links a PE32+ executable, and writes a map of it beside, with `.map` added to its name.
 #[unconfined]
-fn link_win64(arguments: &Arguments<'_>, needed: Vec<Object>, pool: &Pool) -> Result<(), String> {
+fn link_win64(
+    arguments: &Arguments<'_>,
+    needed: Vec<Object>,
+    crossings: Vec<Vec<u8>>,
+    pool: &Pool,
+) -> Result<(), String> {
     let (limits, config) = (arguments.limits, arguments.runtime());
     let stack = arguments.win64_stack();
     let for_size = arguments.is_for_size;
-    let linked = match codegen::link_program_win64(needed, arguments.crate_name, limits, config, stack, for_size, pool) {
+    let linked = match codegen::link_program_win64(needed, crossings, arguments.crate_name, limits, config, stack, for_size, arguments.is_gui, pool) {
         Ok(linked) => linked,
         Err(codegen::Win64Error::Build(error)) => return Err(link_error(arguments, &error)),
         Err(codegen::Win64Error::Pe(error)) => return Err(pe_error(arguments, &error)),
+        Err(codegen::Win64Error::Adapter(name)) => return Err(adapter_error_win64(&name)),
     };
     disk::write(&format!("{}.map", arguments.output), linked.map.as_bytes())?;
     disk::write_executable(arguments.output, &linked.image)
@@ -246,13 +259,18 @@ fn link_win64(arguments: &Arguments<'_>, needed: Vec<Object>, pool: &Pool) -> Re
 
 /// Links what O3 compiled of a whole program, and writes it as `link_win64` does.
 #[unconfined]
-pub fn write_win64(arguments: &Arguments<'_>, code: codegen::Win64Code) -> Result<(), String> {
+pub fn write_win64(
+    arguments: &Arguments<'_>,
+    code: codegen::Win64Code,
+    crossings: Vec<Vec<u8>>,
+) -> Result<(), String> {
     let (limits, config) = (arguments.limits, arguments.runtime());
     let stack = arguments.win64_stack();
-    let linked = match codegen::link_code_win64(code, limits, config, stack, arguments.is_for_size) {
+    let linked = match codegen::link_code_win64(code, crossings, limits, config, stack, arguments.is_for_size, arguments.is_gui) {
         Ok(linked) => linked,
         Err(codegen::Win64Error::Build(error)) => return Err(link_error(arguments, &error)),
         Err(codegen::Win64Error::Pe(error)) => return Err(pe_error(arguments, &error)),
+        Err(codegen::Win64Error::Adapter(name)) => return Err(adapter_error_win64(&name)),
     };
     disk::write(&format!("{}.map", arguments.output), linked.map.as_bytes())?;
     disk::write_executable(arguments.output, &linked.image)
@@ -286,8 +304,19 @@ pub fn pe_error(arguments: &Arguments<'_>, error: &pe::Error) -> String {
         ),
         Error::NoStart => String::from("no object defines where the program starts"),
         Error::TooLarge => String::from("the program doesn't fit in the 1 GiB that a Win64 image may take"),
+        Error::NotForConsole(name) => format!(
+            "`{}` is for windows and drawing, which a console program doesn't import; build it with `--subsystem windows`",
+            name.as_str()
+        ),
     };
     format!("error: {message}")
+}
+
+fn adapter_error_win64(name: &Name) -> String {
+    format!(
+        "error: `{}` crosses to Windows with a value that doesn't fit one register, or is a Rust import; pass a pointer instead",
+        name.as_str()
+    )
 }
 
 pub fn check_needs_no_image(objects: &[Object]) -> Result<(), String> {

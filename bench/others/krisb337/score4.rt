@@ -1,0 +1,58 @@
+// Krisb337/rattle windows-performance workload (quartic.rt), as a whole program:
+// the wrapping sum of score(x[i], y[i]) over 65,536 pairs from an LCG, 10000 rounds, one element
+// changed each round so that no compiler can hoist the sum. Exit code: the total & 255.
+use core::hint::black_box;
+
+const N: usize = 65_536;
+
+fn score(x: u32, y: u32) -> u32 {
+    x.wrapping_mul(x).wrapping_mul(x).wrapping_mul(x)
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(x).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(x).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(x).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(x).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(y).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(y).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(y).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(x.wrapping_mul(y).wrapping_mul(y).wrapping_mul(y))
+        .wrapping_add(y.wrapping_mul(y).wrapping_mul(y).wrapping_mul(y))
+}
+
+fn sum(x: &[u32; N], y: &[u32; N]) -> u32 {
+    let mut s = 0u32;
+    let mut i = 0;
+    while i < N {
+        s = s.wrapping_add(score(x[i], y[i]));
+        i += 1;
+    }
+    s
+}
+
+fn main() -> u8 {
+    let mut x = [0u32; N];
+    let mut y = [0u32; N];
+    let mut seed = black_box(0x2545_F491u32);
+    let mut i = 0;
+    while i < N {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        x[i] = seed;
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        y[i] = seed;
+        i += 1;
+    }
+    let rounds = black_box(10000u32);
+    let mut total = 0u32;
+    let mut r = 0u32;
+    while r < rounds {
+        x[(r as usize) & (N - 1)] ^= r;
+        total = total.wrapping_add(sum(&x, &y));
+        r += 1;
+    }
+    (total & 255) as u8
+}

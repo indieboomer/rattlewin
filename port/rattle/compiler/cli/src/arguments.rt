@@ -59,6 +59,9 @@ options:
   --target TARGET           x86_64-linux (the default), or x86_64-windows-nocrt for a PE32+
                             executable with no C runtime; that one is experimental, and takes
                             only `build --unproved` with `--baseline`, `-Oz` or `-O3`
+  --subsystem SUBSYSTEM     with x86_64-windows-nocrt: console (the default), or windows for a
+                            program with windows and no console, which may import USER32,
+                            GDI32 and OPENGL32
   --axiom PATH              let a verdict with an --image take the contracts of the foreign
                             functions in a crate or MODULE::*, or of this one, as axioms
   --axiom MODULE.NAME       let proofs use Prim.Axiom.lem, Prim.Axiom.ac or an axiom of a --logic;
@@ -236,6 +239,8 @@ pub struct Arguments<'a> {
     level: Option<Level>,
     /// `-Oz`: the baseline generator, linked for size.
     pub is_for_size: bool,
+    /// `--subsystem windows`: a Win64 program with windows and no console.
+    pub is_gui: bool,
     pub fuel: Option<u32>,
     pub is_whole_program: bool,
     pub limits: CompilationConfig,
@@ -271,6 +276,7 @@ impl<'a> Arguments<'a> {
             image: None,
             target: Target::Linux,
             is_for_size: false,
+            is_gui: false,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
             logic: Vec::new(),
@@ -509,6 +515,9 @@ impl<'a> Arguments<'a> {
             if self.is_for_size {
                 return Err(String::from("error: `-Oz` needs `--target x86_64-windows-nocrt` for now"));
             }
+            if self.is_gui {
+                return Err(String::from("error: `--subsystem` needs `--target x86_64-windows-nocrt`"));
+            }
             return Ok(());
         }
         if !matches!(self.step, Step::Build | Step::Object) {
@@ -678,6 +687,7 @@ impl<'a> Arguments<'a> {
             "--if-io-tests" => self.if_io_tests.push(value),
             "--image" => self.image = Some(value),
             "--target" => self.target = parse_target(value)?,
+            "--subsystem" => self.is_gui = parse_subsystem(value)?,
             "--axiom" if value.contains(".") => self.logic_axioms.push(value),
             "--axiom" => self.axioms.push(value),
             "--logic" => self.logic.push(value),
@@ -925,6 +935,14 @@ fn parse_size(word: &str) -> Result<u64, String> {
 /// Win64 commits the main thread's whole stack, so it is kept within reason.
 const WIN64_MIN_STACK: u64 = 256 * 1024;
 const WIN64_MAX_STACK: u64 = 256 * 1024 * 1024;
+
+fn parse_subsystem(value: &str) -> Result<bool, String> {
+    match value {
+        "console" => Ok(false),
+        "windows" => Ok(true),
+        _ => Err(format!("error: `--subsystem` is `console` or `windows`, not `{value}`")),
+    }
+}
 
 fn parse_target(value: &str) -> Result<Target, String> {
     match value {

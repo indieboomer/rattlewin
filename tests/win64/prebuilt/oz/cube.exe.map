@@ -1,0 +1,71 @@
+00001000        0 .text         cube::main [thunk]
+00001000     1752 .text         cube::main [function]
+000016e0        0 .text         cube::procedure [thunk]
+000016e0       79 .text         cube::procedure [function]
+00002500        4 .rdata        cube::CLASS_NAME::string-0 [static]
+00002504       11 .rdata        cube::TITLE::string-0 [static]
+00002510       96 .rdata        cube::FACES::constant-value [static]
+00001730       72 .text         cube::GetModuleHandleA::adapter [function]
+00001780       64 .text         cube::GetTickCount::adapter [function]
+000017c0       82 .text         cube::LoadCursorA::adapter [function]
+00001820       75 .text         cube::RegisterClassA::adapter [function]
+00001870       95 .text         cube::AdjustWindowRect::adapter [function]
+000018d0      198 .text         cube::CreateWindowExA::adapter [function]
+000019a0      120 .text         cube::PeekMessageA::adapter [function]
+00001a20       72 .text         cube::DispatchMessageA::adapter [function]
+00001a70      102 .text         cube::DefWindowProcA::adapter [function]
+00001ae0       75 .text         cube::DestroyWindow::adapter [function]
+00001b30       72 .text         cube::PostQuitMessage::adapter [function]
+00001b80       72 .text         cube::GetDC::adapter [function]
+00001bd0       85 .text         cube::ChoosePixelFormat::adapter [function]
+00001c30       95 .text         cube::SetPixelFormat::adapter [function]
+00001c90       75 .text         cube::SwapBuffers::adapter [function]
+00001ce0       72 .text         cube::wglCreateContext::adapter [function]
+00001d30       85 .text         cube::wglMakeCurrent::adapter [function]
+00001d90      102 .text         cube::glViewport::adapter [function]
+00001e00       72 .text         cube::glMatrixMode::adapter [function]
+00001e50       62 .text         cube::glLoadIdentity::adapter [function]
+00001e90      194 .text         cube::glFrustum::adapter [function]
+00001f60       72 .text         cube::glEnable::adapter [function]
+00001fb0      142 .text         cube::glClearColor::adapter [function]
+00002040       72 .text         cube::glClear::adapter [function]
+00002090      122 .text         cube::glTranslatef::adapter [function]
+00002110      142 .text         cube::glRotatef::adapter [function]
+000021a0       72 .text         cube::glBegin::adapter [function]
+000021f0       62 .text         cube::glEnd::adapter [function]
+00002230      122 .text         cube::glColor3f::adapter [function]
+000022b0      122 .text         cube::glVertex3f::adapter [function]
+00002330      389 .text         cube::procedure::adapter [function]
+000024b5       72 .text         _start [runtime]
+000024fd        3 .text         _overflow [runtime]
+import KERNEL32.dll!ExitProcess
+import KERNEL32.dll!GetModuleHandleA
+import KERNEL32.dll!GetTickCount
+import USER32.dll!RegisterClassA
+import USER32.dll!CreateWindowExA
+import USER32.dll!DefWindowProcA
+import USER32.dll!PeekMessageA
+import USER32.dll!DispatchMessageA
+import USER32.dll!PostQuitMessage
+import USER32.dll!DestroyWindow
+import USER32.dll!LoadCursorA
+import USER32.dll!GetDC
+import USER32.dll!AdjustWindowRect
+import GDI32.dll!ChoosePixelFormat
+import GDI32.dll!SetPixelFormat
+import GDI32.dll!SwapBuffers
+import OPENGL32.dll!wglCreateContext
+import OPENGL32.dll!wglMakeCurrent
+import OPENGL32.dll!glClear
+import OPENGL32.dll!glClearColor
+import OPENGL32.dll!glEnable
+import OPENGL32.dll!glMatrixMode
+import OPENGL32.dll!glLoadIdentity
+import OPENGL32.dll!glFrustum
+import OPENGL32.dll!glTranslatef
+import OPENGL32.dll!glRotatef
+import OPENGL32.dll!glBegin
+import OPENGL32.dll!glEnd
+import OPENGL32.dll!glColor3f
+import OPENGL32.dll!glVertex3f
+import OPENGL32.dll!glViewport

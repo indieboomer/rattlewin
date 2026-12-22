@@ -1,13 +1,17 @@
 # Checks a folder of built Win64 test images, one subfolder per profile (base, ozb, oz, o3):
 # exit codes, hello's exact output, PE structure (pecheck), unwind coverage (pdata_cover),
-# and the -Oz size limits for B01 and B02.
+# the B03 window and the B04 OpenGL cube (run-window.ps1), and the -Oz size limits for B01-B04.
 #
-#   powershell -File tests/win64/check.ps1 -Root tests/win64/prebuilt
+#   powershell -File tests/win64/check.ps1 -Root tests/win64/prebuilt [-SkipGui]
+#
+# -SkipGui leaves out running the window and the cube, for a machine with no desktop to draw on;
+# their PE checks and sizes still count.
 #
 # Exits 0 only if every check passes. Known failures (XFAIL) don't fail the run.
 param(
     [Parameter(Mandatory = $true)][string]$Root,
-    [string]$Python = 'python'
+    [string]$Python = 'python',
+    [switch]$SkipGui
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -20,8 +24,8 @@ $baseline = 'exit0.exe=0,exit42.exe=42,exit255.exe=255,compute.exe=56,overflow.e
 $optimized = 'exit0.exe=0,exit42.exe=42,exit255.exe=255,compute.exe=56?,overflow.exe=0,generic.exe=77,frames.exe=61,deep.exe=0x80000003'
 $cases = @{ base = $baseline; ozb = $baseline; oz = $optimized; o3 = $optimized }
 
-# Largest accepted size in bytes at -Oz: B01 ties C_min; B02 is one file block over it.
-$limits = @{ 'exit42.exe' = 1024; 'hello.exe' = 1536 }
+# Largest accepted size in bytes at -Oz: B01 and B02 in two file blocks; B03 and B04 the spec's limits.
+$limits = @{ 'exit42.exe' = 1024; 'hello.exe' = 1024; 'window.exe' = 10240; 'cube.exe' = 16384 }
 
 $profiles = Get-ChildItem -Directory $Root | Where-Object { $cases.ContainsKey($_.Name) }
 if (-not $profiles) { Write-Output "FAIL no profile folders (base, ozb, oz, o3) in $Root"; exit 1 }
@@ -33,6 +37,15 @@ foreach ($profile in $profiles) {
     foreach ($hello in 'hello.exe', 'hello_raw.exe') {
         & powershell -NoProfile -File (Join-Path $here 'run-hello.ps1') -Exe (Join-Path $dir $hello)
         if ($LASTEXITCODE) { $failed++ }
+    }
+    if (-not $SkipGui) {
+        foreach ($gui in @(@('window.exe', @()), @('cube.exe', @('-Cube')))) {
+            $exe = Join-Path $dir $gui[0]
+            if (-not (Test-Path $exe)) { Write-Output "FAIL missing $($gui[0])"; $failed++; continue }
+            $extra = $gui[1]
+            & powershell -NoProfile -File (Join-Path $here 'run-window.ps1') -Exe $exe @extra
+            if ($LASTEXITCODE) { $failed++ }
+        }
     }
     $images = @(Get-ChildItem (Join-Path $dir '*.exe') | ForEach-Object { $_.FullName })
     & $Python (Join-Path $tools 'pecheck.py') @images | Select-Object -Last 1

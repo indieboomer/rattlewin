@@ -18,4 +18,5 @@ jobs:
           python-version: '3.12'
       - name: Check prebuilt images
         shell: pwsh
-        run: powershell -NoProfile -File tests/win64/check.ps1 -Root tests/win64/prebuilt
+        # A hosted runner has no desktop to draw on, so the window and the cube are only linked and sized here.
+        run: powershell -NoProfile -File tests/win64/check.ps1 -Root tests/win64/prebuilt -SkipGui

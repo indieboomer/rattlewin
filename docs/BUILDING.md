@@ -77,3 +77,14 @@ L=/work/out/win64/lib; c="core os access heap global alloc std"
 ```
 
 `main` returns `u8`, which becomes the exit code. See `port/rattle/tests/win64/` for examples.
+
+## Quick rebuilds while changing the compiler
+
+A full bootstrap takes about 25 minutes. To try a change, sync the overlay and run
+
+```bash
+bash tools/sync-port.sh
+bash tools/quick-build.sh /work/compilers/rattle-win64-XXXXXXXX
+```
+
+It compiles the dev tree's compiler once with the given one (stage 2 of `bootstrap.sh`, about 40 s), links it with the image of the last full bootstrap into `/work/compilers/rattle-quick`, and builds the library with it into `/work/compilers/rattle-quick-lib` (about 3.5 min). Pass `NAME=/work/compilers/rattle-quick-lib/NAME.rti` to `rattle build`. It refuses to run while `bootstrap.sh` runs, and stops if the compiler's foreign imports changed, since the image then has to be rebuilt. The result is unoptimized and has no fixed-point check: take sizes and timings from a full bootstrap.

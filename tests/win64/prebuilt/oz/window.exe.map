@@ -1,0 +1,42 @@
+00001000        0 .text         window::main [thunk]
+00001000      447 .text         window::main [function]
+000011c0        0 .text         window::procedure [thunk]
+000011c0      253 .text         window::procedure [function]
+00001ab0        4 .rdata        window::CLASS_NAME::string-0 [static]
+00001ab4       11 .rdata        window::TITLE::string-0 [static]
+000012c0       72 .text         window::GetModuleHandleA::adapter [function]
+00001310       82 .text         window::LoadCursorA::adapter [function]
+00001370       75 .text         window::RegisterClassA::adapter [function]
+000013c0       95 .text         window::AdjustWindowRect::adapter [function]
+00001420      198 .text         window::CreateWindowExA::adapter [function]
+000014f0      105 .text         window::GetMessageA::adapter [function]
+00001560       72 .text         window::DispatchMessageA::adapter [function]
+000015b0      102 .text         window::DefWindowProcA::adapter [function]
+00001620       75 .text         window::DestroyWindow::adapter [function]
+00001670       72 .text         window::PostQuitMessage::adapter [function]
+000016c0       82 .text         window::BeginPaint::adapter [function]
+00001720       85 .text         window::EndPaint::adapter [function]
+00001780       85 .text         window::GetClientRect::adapter [function]
+000017e0       95 .text         window::FillRect::adapter [function]
+00001840       72 .text         window::CreateSolidBrush::adapter [function]
+00001890       75 .text         window::DeleteObject::adapter [function]
+000018e0      389 .text         window::procedure::adapter [function]
+00001a65       72 .text         _start [runtime]
+00001aad        3 .text         _overflow [runtime]
+import KERNEL32.dll!ExitProcess
+import KERNEL32.dll!GetModuleHandleA
+import USER32.dll!RegisterClassA
+import USER32.dll!CreateWindowExA
+import USER32.dll!DefWindowProcA
+import USER32.dll!GetMessageA
+import USER32.dll!DispatchMessageA
+import USER32.dll!PostQuitMessage
+import USER32.dll!DestroyWindow
+import USER32.dll!BeginPaint
+import USER32.dll!EndPaint
+import USER32.dll!FillRect
+import USER32.dll!GetClientRect
+import USER32.dll!LoadCursorA
+import USER32.dll!AdjustWindowRect
+import GDI32.dll!CreateSolidBrush
+import GDI32.dll!DeleteObject

@@ -1,0 +1,181 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! B03: a window whose client area is 800 × 600. It paints that area, handles its messages, and
+//! ends with exit code 0 when Esc is pressed or the window is closed. Exit code 1 if it can't open.
+//! Build it with `--subsystem windows`.
+//!
+//! Frozen behaviour (shared with bench/size/c/window.c): class "B03", title "Rattle B03",
+//! `WS_OVERLAPPEDWINDOW | WS_VISIBLE`, client 800 × 600 from `AdjustWindowRect`, the arrow cursor,
+//! and `WM_PAINT` fills the whole client area with RGB(32, 96, 160).
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WindowClass {
+    style: u32,
+    procedure: extern "C" fn(usize, u32, usize, isize) -> isize,
+    class_extra: i32,
+    window_extra: i32,
+    instance: usize,
+    icon: usize,
+    cursor: usize,
+    background: usize,
+    menu_name: usize,
+    class_name: *const u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Message {
+    window: usize,
+    message: u32,
+    w: usize,
+    l: isize,
+    time: u32,
+    x: i32,
+    y: i32,
+    private: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Paint {
+    dc: usize,
+    erase: i32,
+    area: Rect,
+    restore: i32,
+    update: i32,
+    reserved: [u8; 32],
+}
+
+unsafe extern "C" {
+    fn GetModuleHandleA(name: usize) -> usize;
+    fn LoadCursorA(instance: usize, name: usize) -> usize;
+    fn RegisterClassA(class: *const WindowClass) -> u16;
+    fn AdjustWindowRect(rect: *mut Rect, style: u32, menu: i32) -> i32;
+    fn CreateWindowExA(
+        ex_style: u32,
+        class_name: *const u8,
+        title: *const u8,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: usize,
+        menu: usize,
+        instance: usize,
+        parameter: usize,
+    ) -> usize;
+    fn GetMessageA(message: *mut Message, window: usize, first: u32, last: u32) -> i32;
+    fn DispatchMessageA(message: *const Message) -> isize;
+    fn DefWindowProcA(window: usize, message: u32, w: usize, l: isize) -> isize;
+    fn DestroyWindow(window: usize) -> i32;
+    fn PostQuitMessage(code: i32);
+    fn BeginPaint(window: usize, paint: *mut Paint) -> usize;
+    fn EndPaint(window: usize, paint: *const Paint) -> i32;
+    fn GetClientRect(window: usize, rect: *mut Rect) -> i32;
+    fn FillRect(dc: usize, rect: *const Rect, brush: usize) -> i32;
+    fn CreateSolidBrush(color: u32) -> usize;
+    fn DeleteObject(object: usize) -> i32;
+}
+
+const WM_DESTROY: u32 = 0x0002;
+const WM_PAINT: u32 = 0x000F;
+const WM_KEYDOWN: u32 = 0x0100;
+const VK_ESCAPE: usize = 0x1B;
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const CW_USEDEFAULT: i32 = i32::MIN;
+const IDC_ARROW: usize = 32512;
+const CLASS_NAME: &[u8] = b"B03\0";
+const TITLE: &[u8] = b"Rattle B03\0";
+
+extern "C" fn procedure(window: usize, message: u32, w: usize, l: isize) -> isize {
+    unsafe {
+        match message {
+            WM_PAINT => {
+                let mut paint = Paint {
+                    dc: 0,
+                    erase: 0,
+                    area: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                    restore: 0,
+                    update: 0,
+                    reserved: [0; 32],
+                };
+                let dc = BeginPaint(window, &mut paint);
+                let mut client = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                GetClientRect(window, &mut client);
+                let brush = CreateSolidBrush(0x00A0_6020);
+                FillRect(dc, &client, brush);
+                DeleteObject(brush);
+                EndPaint(window, &paint);
+                0
+            }
+            WM_KEYDOWN if w == VK_ESCAPE => {
+                DestroyWindow(window);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcA(window, message, w, l),
+        }
+    }
+}
+
+fn main() -> u8 {
+    unsafe {
+        let instance = GetModuleHandleA(0);
+        let class = WindowClass {
+            style: 0,
+            procedure,
+            class_extra: 0,
+            window_extra: 0,
+            instance,
+            icon: 0,
+            cursor: LoadCursorA(0, IDC_ARROW),
+            background: 0,
+            menu_name: 0,
+            class_name: CLASS_NAME.as_ptr(),
+        };
+        if RegisterClassA(&class) == 0 {
+            return 1;
+        }
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let mut outer = Rect { left: 0, top: 0, right: 800, bottom: 600 };
+        AdjustWindowRect(&mut outer, style, 0);
+        let window = CreateWindowExA(
+            0,
+            CLASS_NAME.as_ptr(),
+            TITLE.as_ptr(),
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            outer.right - outer.left,
+            outer.bottom - outer.top,
+            0,
+            0,
+            instance,
+            0,
+        );
+        if window == 0 {
+            return 1;
+        }
+        let mut message = Message { window: 0, message: 0, w: 0, l: 0, time: 0, x: 0, y: 0, private: 0 };
+        while GetMessageA(&mut message, 0, 0, 0) > 0 {
+            DispatchMessageA(&message);
+        }
+        0
+    }
+}

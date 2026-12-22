@@ -65,6 +65,9 @@ pub enum Error {
     NoStart,
     /// The image would take more than `MAX_IMAGE_BYTES`.
     TooLarge,
+    /// A console program imports this function from a DLL other than KERNEL32. Only a program
+    /// for the GUI subsystem may use USER32, GDI32 and OPENGL32.
+    NotForConsole(Name),
 }
 
 #[derive(Clone, Copy)]
@@ -154,31 +157,33 @@ struct Sizes {
 
 /// Makes an executable that starts at `Runtime::Start`.
 pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
-    let mut kept = keep(objects, options.prunes, None);
-    if options.prunes && !has_type_recipe(objects, &kept) {
-        // Only a table whose head is a type's recipe is laid out by `lay_out_named`, and every such
-        // head is a kept `Symbol::Recipe` of `TYPE_KIND`. With none, the routine can't run, so
-        // the calls to it go to `Runtime::Overflow`, which ends the process, as the runtime's
-        // `Fail` does.
-        let cut = Symbol::Runtime(Runtime::Table(LAY_OUT_NAMED));
-        kept = keep(objects, true, Some((cut, Symbol::Runtime(Runtime::Overflow))));
-    }
+    let kept = kept_for(objects, options);
     // `-Oz --baseline` packs functions: Win64 asks no alignment of code, only of its unwind data.
+    // A pruned link packs the runtime's routines, which have no constant pools, in any case.
     let code_alignment = if options.packs { 1 } else { CODE_ALIGNMENT };
-    let (places, mut sizes) = measure(objects, &kept, code_alignment)?;
+    let runtime_alignment = if options.packs || options.prunes { 1 } else { CODE_ALIGNMENT };
+    let (places, mut sizes) = measure(objects, &kept, code_alignment, runtime_alignment)?;
     check_imports(objects, &places)?;
     let start = match places.get(&Symbol::Runtime(Runtime::Start).key()) {
         Some(place) if place.part == Part::Text => *place,
         _ => return Err(Error::NoStart),
     };
     let used = used_imports(objects, &places, &kept);
+    if let Subsystem::Console = options.subsystem {
+        for &index in &used {
+            let (dll, function) = imports::ALLOWED[index];
+            if dll != "KERNEL32.dll" {
+                return Err(Error::NotForConsole(Name::new(function)));
+            }
+        }
+    }
 
-    // `.rdata` ends with the import tables, then each function's own `UNWIND_INFO`, then the
-    // one that frames share, then `.pdata`.
-    let imports_at = align_up(sizes.rdata.size, 8);
+    // `.rdata` ends with each function's own `UNWIND_INFO`, then the one that frames share, then
+    // `.pdata`, then the import tables. Those end with the descriptors' zeroed terminator, which
+    // the file can leave to the loader's zero fill.
     let imports_size = imports::tables(&used, 0).bytes.len() as u64;
     let described = described(objects, options, &places, &kept)?;
-    let unwind_at = align_up(imports_at + imports_size, 4);
+    let unwind_at = align_up(sizes.rdata.size, 4);
     let mut infos_at = Vec::new();
     let mut frame_at = unwind_at;
     for (symbol, info) in &options.unwind {
@@ -192,7 +197,8 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
         pdata_at = align_up(frame_at + frames.unwind.len() as u64, 4);
     }
     let pdata_size = RUNTIME_FUNCTION_BYTES * described.len() as u64;
-    sizes.rdata.size = pdata_at + pdata_size;
+    let imports_at = align_up(pdata_at + pdata_size, 8);
+    sizes.rdata.size = imports_at + imports_size;
     sizes.rdata.align = sizes.rdata.align.max(8);
 
     let rvas = Rvas::new(&sizes, options.prunes)?;
@@ -423,7 +429,7 @@ impl Rvas {
     fn new(sizes: &Sizes, merges: bool) -> Result<Rvas, Error> {
         let text = write::FIRST_SECTION_RVA;
         let rdata = if merges {
-            text + align_up(sizes.text.size, sizes.rdata.align.max(CODE_ALIGNMENT))
+            text + align_up(sizes.text.size, sizes.rdata.align)
         } else {
             text + align_up(sizes.text.size.max(1), SECTION_ALIGNMENT)
         };
@@ -524,11 +530,32 @@ fn part_name(part: Part) -> &'static str {
     }
 }
 
-/// Gives each item its place in its part, in the objects' order.
+/// Whether `link` with these options keeps `symbol` in the image.
+pub fn keeps(objects: &[Object], options: &Options, symbol: Symbol) -> bool {
+    kept_for(objects, options).has(symbol)
+}
+
+/// What `link` keeps: everything, or what the start reaches.
+fn kept_for(objects: &[Object], options: &Options) -> Kept {
+    let kept = keep(objects, options.prunes, None);
+    if options.prunes && !has_type_recipe(objects, &kept) {
+        // Only a table whose head is a type's recipe is laid out by `lay_out_named`, and every such
+        // head is a kept `Symbol::Recipe` of `TYPE_KIND`. With none, the routine can't run, so
+        // the calls to it go to `Runtime::Overflow`, which ends the process, as the runtime's
+        // `Fail` does.
+        let cut = Symbol::Runtime(Runtime::Table(LAY_OUT_NAMED));
+        return keep(objects, true, Some((cut, Symbol::Runtime(Runtime::Overflow))));
+    }
+    kept
+}
+
+/// Gives each item its place in its part, in the objects' order. Code is aligned to
+/// `code_alignment`, and the runtime's routines to `runtime_alignment`.
 fn measure(
     objects: &[Object],
     kept: &Kept,
     code_alignment: u64,
+    runtime_alignment: u64,
 ) -> Result<(HashMap<u128, Place>, Sizes), Error> {
     let empty = Extent { size: 0, align: 1 };
     let mut sizes = Sizes {
@@ -551,9 +578,10 @@ fn measure(
                     Some(part) => part,
                     None => return Err(Error::ThreadLocal(name.clone())),
                 };
-                let align = match part {
-                    Part::Text => code_alignment,
-                    _ => contents.align().max(1),
+                let align = match (part, definition.symbol()) {
+                    (Part::Text, Symbol::Runtime(_)) => runtime_alignment,
+                    (Part::Text, _) => code_alignment,
+                    (_, _) => contents.align().max(1),
                 };
                 if align & (align - 1) != 0 || align > SECTION_ALIGNMENT {
                     return Err(Error::BadAlignment(name.clone()));
@@ -720,7 +748,9 @@ fn check_imports(objects: &[Object], places: &HashMap<u128, Place>) -> Result<()
                     }
                 }
                 None => {
-                    if imports::allowed_index(import.symbol()).is_none() && !places.contains_key(&key) {
+                    let allowed = imports::allowed_index(import.symbol()).is_some()
+                        || imports::is_allowed_function(import.symbol());
+                    if !allowed && !places.contains_key(&key) {
                         return Err(Error::Undefined(import.name().clone()));
                     }
                 }

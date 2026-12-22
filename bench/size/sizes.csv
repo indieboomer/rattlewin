@@ -21,3 +21,13 @@ B02,Rattle,rattle-win64-52e38c23,O3-raw,38400,3,5,ok,pass,b03c3e566e1d1aa1,"hell
 B01,Rattle,rattle-win64-d739c44c,Oz-O3,1024,2,1,ok,pass,7ac794d232ec83b3,"exit42.rt -Oz: O3 for size, pruned link, 16-byte code alignment"
 B02,Rattle,rattle-win64-d739c44c,Oz-O3,1536,2,3,ok,pass,ee1c9ba0e20a0e55,"hello.rt (std::io) -Oz: no table runtime, no heap; 489 B code, _write 262 B"
 B02,Rattle,rattle-win64-d739c44c,Oz-O3-raw,1536,2,3,ok,pass,e2d2098240f83bae,"hello_raw.rt -Oz (O3)"
+B02,Rattle,rattle-win64-1cc3c735,Oz-O3,1024,1,3,ok,pass,ffe220664d9619ed,"hello.rt (std::io) -Oz: _write 111 B; import descriptors last, zero tail not stored"
+B02,Rattle,rattle-win64-1cc3c735,Oz-O3-raw,1024,1,3,ok,pass,9795059f2271cc90,"hello_raw.rt -Oz (O3)"
+B03,C,clang18-lld18,merged,2048,1,,ok,pass,587a2ac867dac03b,"-Oz; /subsystem:windows; KERNEL32, USER32, GDI32"
+B03,C,clang18-lld18,plain,3072,3,,ok,not-run,4760bc43b3602f03,
+B03,Rattle,rattle-win64-1cc3c735,Oz-O3,4608,1,20,ok,pass,e6414b1151b27c71,"window.rt -Oz --subsystem windows; 17 adapters 1831 B of 2606 B code"
+B03,Rattle,rattle-win64-1cc3c735,O3,41472,4,22,ok,pass,e3e48c36b5712788,"window.rt -O3; no pruning"
+B04,C,clang18-lld18,merged,3584,2,,ok,pass,e486515e793dd5b3,"-Oz; /subsystem:windows; + OPENGL32; _fltused defined"
+B04,C,clang18-lld18,plain,4608,3,,ok,not-run,2dce44c58cfb383a,
+B04,Rattle,rattle-win64-1cc3c735,Oz-O3,7680,1,34,ok,pass,fcfdf6ad19f91628,"cube.rt -Oz --subsystem windows; 31 adapters 3258 B of 5164 B code"
+B04,Rattle,rattle-win64-1cc3c735,O3,47616,4,,ok,pass,f7754d3f5dbd2cec,"cube.rt -O3; no pruning"

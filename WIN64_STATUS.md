@@ -9,8 +9,10 @@ Last updated 2026-12-22. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md). S
 | M1 — real Rattle `main` → PE32+ | **Done, verified on Windows 10 x64**: exit0/42/255, compute → 56, overflow → 0x80000003 |
 | M2 — stdout, data, pages | **Done, verified on Windows 10 x64**: exact bytes `Rattle Win64\r\n` to a pipe and to the console |
 | `-O3` on Win64 | **Done**: all tests but `compute` (upstream O3 miscompile) |
-| `-Oz` | **Done**: O3 tuned for size with a pruned link. B01 = **1024 B, ties C_min**; B02 = 1536 B vs C_min 1024 B |
-| Benchmarks | Speed, porting and other-compiler comparisons done ([bench/](bench/)). B03–B05 not started |
+| `-Oz` | **Done**: O3 tuned for size with a pruned link. B01 and B02 = **1024 B, tie C_min** |
+| Win64 FFI, GUI subsystem | **Done**: calls to `KERNEL32`, `USER32`, `GDI32`, `OPENGL32` in Microsoft's convention, callbacks from Windows (`WndProc`), `--subsystem windows` |
+| B03 window, B04 OpenGL cube | **Done, verified on Windows 10 x64** at all four profiles: 4608 B and 7680 B at `-Oz` (C_min 2048 B and 3584 B) |
+| Benchmarks | Speed, porting and other-compiler comparisons done ([bench/](bench/), [bench/others](bench/others/OTHERS_REPORT.md)). B05 not started |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
 
@@ -340,8 +342,27 @@ The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 
    - All 9 match `rustc`'s output on Linux, and on Windows in three profiles.
    - Blocked: memchr (`core::arch`), smallvec and arrayvec (raw pointers to slices).
    - Compiler `rattle-win64-e5bb344f` adds the `report` routine, so code that can panic links on Win64.
-3. B02 to 1024 B: let system-call routines on Win64 declare what they destroy, so `_write` saves nothing. Also look at `_start`.
+3. Done: B02 at 1024 B (`_write` keeps only Rattle's kept registers; import descriptors last, their zero terminator left to the loader's fill). See the size report.
 4. Report the two upstream O3 miscompiles: minimal reproducers and issue text are in [docs/upstream-bugs/](docs/upstream-bugs/README.md). Filing them is up to the owner.
 5. Prove a load away from the preferred base on Windows for an image with relocations.
 6. The table runtime's frames below `rsp` and its missing unwind data (see the audit). This matters less now, since `-Oz` links no table runtime in any test.
-7. B03–B05 (GUI, WGL).
+7. Done: B03 and B04 (see below). Next: B05; smaller adapters (they are ~70% of B03's and B04's code); `rattle.exe` on Windows (compare with openrattleorg's route first, [bench/others](bench/others/OTHERS_REPORT.md)).
+8. Proof reconnaissance, stage A only: what theorems about the PE linker alone (sections, IAT slots, `.pdata` coverage) would take.
+
+## B02 to 1024 B, B03 and B04 (compiler `rattle-win64-1cc3c735`)
+
+**B02.** `_write` was 262 B because it saved every register the SysV convention keeps around `WriteFile`. Only the generators and the adapters call runtime routines, and they need only `rbx`, `rbp` and `r12`-`r15` kept, which Windows keeps too; the routine is now 111 B (`tests/win64/shim/write.s`; the page routines got the same contract). That left `.text` at 0x210, 16 B over one file block. The linker now puts the import tables after `.pdata` and the import descriptors last, and a section's raw data stops at its last non-zero byte; the descriptors' 20-byte terminator lies in the zero fill that the loader gives up to the virtual size. `pecheck` reads mapped bytes, so it checks the tables as the loader sees them.
+
+**FFI.** `adapters::add_windows` (`abi/ffi/adapters/src/windows.rt`) writes, for each crossing:
+
+- an import: open a Win64 frame (the same bytes as Rattle code's, so the linker gives it unwind data), check the stack against `r15`, save the argument registers it reads, put the first four arguments in `rcx`/`rdx`/`r8`/`r9` or `xmm0`-`xmm3` by position and the rest above 32 bytes of shadow space, call through the IAT slot, and extend a narrow result;
+- a call through a pointer: the same, through the pointer;
+- an entry (`extern "C" fn` that Windows calls, e.g. a window procedure): save `rbx`, `rdi`, `rsi`, `r14`, `r15` and `xmm6`-`xmm15`, set `rbx`/`r15`/`r14` as the start does from the thread's `StackLimit`, move Windows' arguments to Rattle's registers, call, restore.
+
+Values of up to 8 bytes only; a larger one is refused with a message. The O3 build leaves out the crossings' constants (no code refers to them), so `whole.rt` reads them from the MIR's statics and passes their bytes to the link. The baseline link no longer loads whole crates for foreign code: it loads what `main` reaches and the crossings. `ThreadEnd` (one thread) and shim imports get no adapter.
+
+**Linker.** The allowed list has KERNEL32 (14), USER32 (30), GDI32 (12) and OPENGL32 (31) functions. A console program that imports from the last three is refused (`NotForConsole`); `--subsystem windows` writes subsystem 2.
+
+**Tests.** `tests/win64/window.rt` and `cube.rt`, with C references `bench/size/c/window.c` and `cube.c` and the same frozen behaviour. `tests/win64/run-window.ps1` checks from outside: client 800×600, the fill color (B03), the clear color in a corner and faces that change at the center (B04), and exit 0 after Esc and after WM_CLOSE. All four profiles pass. `check.ps1` runs them unless `-SkipGui` (CI: a hosted runner has no desktop).
+
+**Quick builds.** `tools/quick-build.sh COMPILER` compiles the dev tree's compiler once with a given compiler and links it with the last bootstrap's image (~40 s), then builds the library with it (~3.5 min). Sizes and timings are still taken from full bootstraps only.

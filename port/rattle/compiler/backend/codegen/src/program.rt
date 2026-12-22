@@ -381,6 +381,9 @@ pub(crate) fn byte_routines() -> Object
 pub enum Win64Error {
     Build(BuildError),
     Pe(pe::Error),
+    /// This function at the border takes or gives what Windows can't pass in a register, or is
+    /// a Rust import.
+    Adapter(Name),
 }
 
 /// Links the crates' objects and the Win64 runtime into a PE32+ executable for
@@ -388,11 +391,13 @@ pub enum Win64Error {
 /// bytes, all committed. No theorem covers this link.
 pub fn link_program_win64(
     mut objects: Vec<Object>,
+    crossings: Vec<Vec<u8>>,
     main_crate: &str,
     limits: CompilationConfig,
     config: RuntimeConfig,
     stack: u64,
     for_size: bool,
+    gui: bool,
     pool: &Pool,
 ) -> Result<pe::Linked, Win64Error> {
     let fills = match fills::unproved(&[fills::holders(&objects, pool)]) {
@@ -402,16 +407,18 @@ pub fn link_program_win64(
     // A system call that the runtime has no routine for stays undefined, and the link names it.
     let calls = system_calls::in_objects(&objects, pool);
     let main = declare_main(main_crate);
-    link_win64(objects, main, &calls, &fills, limits, config, stack, for_size, for_size)
+    link_win64(objects, &crossings, main, &calls, &fills, limits, config, stack, for_size, for_size, gui)
 }
 
 /// Links a whole program that O3 compiled, as `link_program_win64` links crates' objects.
 pub fn link_code_win64(
     code: crate::linked::Win64Code,
+    crossings: Vec<Vec<u8>>,
     limits: CompilationConfig,
     config: RuntimeConfig,
     stack: u64,
     for_size: bool,
+    gui: bool,
 ) -> Result<pe::Linked, Win64Error> {
     let crate::linked::Win64Code {
         object,
@@ -419,12 +426,14 @@ pub fn link_code_win64(
         calls,
         fills,
     } = code;
-    // O3 code keeps its 16-byte alignment.
-    link_win64(vec![object], entry, &calls, &fills, limits, config, stack, for_size, false)
+    // O3 code keeps its 16-byte alignment. O3 leaves out most crossings, which make the adapters.
+    let objects = vec![object];
+    link_win64(objects, &crossings, entry, &calls, &fills, limits, config, stack, for_size, false, gui)
 }
 
 fn link_win64(
-    mut objects: Vec<Object>,
+    objects: Vec<Object>,
+    crossings: &[Vec<u8>],
     main: Declaration,
     calls: &Calls,
     fills: &Fills,
@@ -433,14 +442,25 @@ fn link_win64(
     stack: u64,
     prunes: bool,
     packs: bool,
+    gui: bool,
 ) -> Result<pe::Linked, Win64Error> {
     let reserve = tables::stack_reserve();
-    objects.push(runtime::win64::object(main, calls, fills, config, stack, reserve));
+    // An adapter to the Microsoft x64 convention for each function at the border, which calls an
+    // import through its IAT slot.
+    let margin = runtime::win64::MARGIN as i32;
+    let mut objects = match adapters::add_windows(objects, crossings, limits, margin, reserve as i32) {
+        Ok(objects) => objects,
+        Err(error) => return Err(Win64Error::Adapter(error.0)),
+    };
+    // A pruned link keeps the settings only if the table runtime reads them; then the start must
+    // record them. The start that leaves them alone doesn't refer to them, so it can't keep them.
+    let at = objects.len();
+    objects.push(runtime::win64::object(main.clone(), calls, fills, config, stack, reserve, !prunes));
     objects.push(tables::object(limits));
     objects.push(byte_routines());
 
     let options = pe::Options {
-        subsystem: pe::Subsystem::Console,
+        subsystem: if gui { pe::Subsystem::Windows } else { pe::Subsystem::Console },
         stack_reserve: stack,
         stack_commit: stack,
         unwind: runtime::win64::unwind(calls),
@@ -448,6 +468,9 @@ fn link_win64(
         prunes,
         packs,
     };
+    if prunes && pe::keeps(&objects, &options, Symbol::Runtime(Runtime::Settings)) {
+        objects[at] = runtime::win64::object(main, calls, fills, config, stack, reserve, true);
+    }
     let linked = pe::link(&objects, &options);
     std::mem::forget(objects);
     linked.map_err(|error| Win64Error::Pe(error))

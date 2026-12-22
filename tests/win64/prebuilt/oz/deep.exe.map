@@ -2,7 +2,6 @@
 00001000       87 .text         deep::main [function]
 00001060        0 .text         deep::depth [thunk]
 00001060       70 .text         deep::depth [function]
-000010b0      125 .text         _start [runtime]
-00001130        3 .text         _overflow [runtime]
-00002000 268435584 .data(zeros)  _settings [runtime]
+000010a6       72 .text         _start [runtime]
+000010ee        3 .text         _overflow [runtime]
 import KERNEL32.dll!ExitProcess

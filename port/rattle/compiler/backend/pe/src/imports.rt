@@ -11,8 +11,9 @@ use crate::format::*;
 use object::{Symbol, foreign_id};
 
 /// Each allowed function, with its DLL. Nothing outside this list can be imported, so a program
-/// can't pull in a C runtime by naming one of its functions.
-pub const ALLOWED: [(&str, &str); 8] = [
+/// can't pull in a C runtime by naming one of its functions. The DLLs are Windows' own: KERNEL32
+/// for the process, USER32 and GDI32 for windows and drawing, and OPENGL32.
+pub const ALLOWED: [(&str, &str); 87] = [
     ("KERNEL32.dll", "ExitProcess"),
     ("KERNEL32.dll", "GetStdHandle"),
     ("KERNEL32.dll", "WriteFile"),
@@ -21,11 +22,104 @@ pub const ALLOWED: [(&str, &str); 8] = [
     ("KERNEL32.dll", "VirtualFree"),
     ("KERNEL32.dll", "VirtualQuery"),
     ("KERNEL32.dll", "GetCurrentThreadStackLimits"),
+    ("KERNEL32.dll", "GetModuleHandleA"),
+    ("KERNEL32.dll", "GetModuleHandleW"),
+    ("KERNEL32.dll", "Sleep"),
+    ("KERNEL32.dll", "GetTickCount"),
+    ("KERNEL32.dll", "QueryPerformanceCounter"),
+    ("KERNEL32.dll", "QueryPerformanceFrequency"),
+    ("USER32.dll", "RegisterClassA"),
+    ("USER32.dll", "RegisterClassExA"),
+    ("USER32.dll", "CreateWindowExA"),
+    ("USER32.dll", "DefWindowProcA"),
+    ("USER32.dll", "GetMessageA"),
+    ("USER32.dll", "PeekMessageA"),
+    ("USER32.dll", "TranslateMessage"),
+    ("USER32.dll", "DispatchMessageA"),
+    ("USER32.dll", "PostQuitMessage"),
+    ("USER32.dll", "ShowWindow"),
+    ("USER32.dll", "UpdateWindow"),
+    ("USER32.dll", "DestroyWindow"),
+    ("USER32.dll", "BeginPaint"),
+    ("USER32.dll", "EndPaint"),
+    ("USER32.dll", "FillRect"),
+    ("USER32.dll", "GetClientRect"),
+    ("USER32.dll", "InvalidateRect"),
+    ("USER32.dll", "LoadCursorA"),
+    ("USER32.dll", "LoadIconA"),
+    ("USER32.dll", "GetDC"),
+    ("USER32.dll", "ReleaseDC"),
+    ("USER32.dll", "MessageBoxA"),
+    ("USER32.dll", "SetWindowTextA"),
+    ("USER32.dll", "AdjustWindowRect"),
+    ("USER32.dll", "GetAsyncKeyState"),
+    ("USER32.dll", "GetKeyState"),
+    ("USER32.dll", "SetTimer"),
+    ("USER32.dll", "KillTimer"),
+    ("USER32.dll", "DrawTextA"),
+    ("USER32.dll", "ValidateRect"),
+    ("GDI32.dll", "CreateSolidBrush"),
+    ("GDI32.dll", "DeleteObject"),
+    ("GDI32.dll", "GetStockObject"),
+    ("GDI32.dll", "SelectObject"),
+    ("GDI32.dll", "TextOutA"),
+    ("GDI32.dll", "SetBkMode"),
+    ("GDI32.dll", "SetTextColor"),
+    ("GDI32.dll", "Rectangle"),
+    ("GDI32.dll", "Ellipse"),
+    ("GDI32.dll", "ChoosePixelFormat"),
+    ("GDI32.dll", "SetPixelFormat"),
+    ("GDI32.dll", "SwapBuffers"),
+    ("OPENGL32.dll", "wglCreateContext"),
+    ("OPENGL32.dll", "wglMakeCurrent"),
+    ("OPENGL32.dll", "wglDeleteContext"),
+    ("OPENGL32.dll", "glClear"),
+    ("OPENGL32.dll", "glClearColor"),
+    ("OPENGL32.dll", "glEnable"),
+    ("OPENGL32.dll", "glDisable"),
+    ("OPENGL32.dll", "glMatrixMode"),
+    ("OPENGL32.dll", "glLoadIdentity"),
+    ("OPENGL32.dll", "glFrustum"),
+    ("OPENGL32.dll", "glOrtho"),
+    ("OPENGL32.dll", "glTranslatef"),
+    ("OPENGL32.dll", "glRotatef"),
+    ("OPENGL32.dll", "glScalef"),
+    ("OPENGL32.dll", "glBegin"),
+    ("OPENGL32.dll", "glEnd"),
+    ("OPENGL32.dll", "glColor3f"),
+    ("OPENGL32.dll", "glColor3ub"),
+    ("OPENGL32.dll", "glVertex3f"),
+    ("OPENGL32.dll", "glVertex2f"),
+    ("OPENGL32.dll", "glNormal3f"),
+    ("OPENGL32.dll", "glViewport"),
+    ("OPENGL32.dll", "glShadeModel"),
+    ("OPENGL32.dll", "glDepthFunc"),
+    ("OPENGL32.dll", "glCullFace"),
+    ("OPENGL32.dll", "glFlush"),
+    ("OPENGL32.dll", "glFinish"),
+    ("OPENGL32.dll", "glPushMatrix"),
+    ("OPENGL32.dll", "glPopMatrix"),
+    ("OPENGL32.dll", "glLightfv"),
+    ("OPENGL32.dll", "glMaterialfv"),
 ];
 
 /// The symbol of a function's slot in the IAT.
 pub fn slot(name: &str) -> Symbol {
     Symbol::Static(foreign_id(name))
+}
+
+/// Whether this is an allowed function itself, as a crate declares it. Its adapter calls it
+/// through its slot, so no code refers to it.
+pub fn is_allowed_function(symbol: Symbol) -> bool {
+    let key = symbol.key();
+    let mut index = 0;
+    while index < ALLOWED.len() {
+        if Symbol::Function(foreign_id(ALLOWED[index].1)).key() == key {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 /// The index in `ALLOWED` of the function whose slot this is.
@@ -63,7 +157,7 @@ impl Tables {
     }
 }
 
-/// The IAT, the import descriptors, the lookup tables, the hints and names, and the DLLs' names,
+/// The IAT, the lookup tables, the hints and names, the DLLs' names, and the import descriptors,
 /// for the functions in `used` (indices into `ALLOWED`, in order). `start` is their RVA. They
 /// begin with the IAT, which is 8-byte aligned if `start` is.
 pub fn tables(used: &[usize], start: u64) -> Tables {
@@ -84,9 +178,6 @@ pub fn tables(used: &[usize], start: u64) -> Tables {
         offset += 8;
     }
     let iat_size = offset;
-    let descriptors = offset;
-    let descriptors_size = IMPORT_DESCRIPTOR_BYTES * (dlls.len() as u64 + 1);
-    offset = align_up(descriptors + descriptors_size, 8);
     let mut lookup_of = Vec::new();
     for dll in &dlls {
         lookup_of.push(offset);
@@ -103,6 +194,10 @@ pub fn tables(used: &[usize], start: u64) -> Tables {
         name_of.push(offset);
         offset += dll.len() as u64 + 1;
     }
+    // The descriptors come last, so that their terminator of zeros ends the tables.
+    let descriptors = align_up(offset, 4);
+    let descriptors_size = IMPORT_DESCRIPTOR_BYTES * (dlls.len() as u64 + 1);
+    offset = descriptors + descriptors_size;
 
     // Second pass: bytes.
     let mut bytes = vec![0u8; offset as usize];
