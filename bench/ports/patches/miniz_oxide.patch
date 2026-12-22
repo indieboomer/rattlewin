@@ -1,0 +1,53 @@
+diff --git a/miniz_oxide-0.8.9/src/deflate/buffer.rs b/miniz_oxide-0.8.9/src/deflate/buffer.rs
+index d36dc4a..c7e8774 100644
+--- a/miniz_oxide-0.8.9/src/deflate/buffer.rs
++++ b/miniz_oxide-0.8.9/src/deflate/buffer.rs
+@@ -43,12 +43,9 @@ impl HashBuffers {
+ impl Default for HashBuffers {
+     fn default() -> HashBuffers {
+         HashBuffers {
+-            dict: vec![0; LZ_DICT_FULL_SIZE]
+-                .into_boxed_slice()
+-                .try_into()
+-                .unwrap(),
+-            next: vec![0; LZ_DICT_SIZE].into_boxed_slice().try_into().unwrap(),
+-            hash: vec![0; LZ_DICT_SIZE].into_boxed_slice().try_into().unwrap(),
++            dict: Box::new([0; LZ_DICT_FULL_SIZE]),
++            next: Box::new([0; LZ_DICT_SIZE]),
++            hash: Box::new([0; LZ_DICT_SIZE]),
+         }
+     }
+ }
+diff --git a/miniz_oxide-0.8.9/src/inflate/core.rs b/miniz_oxide-0.8.9/src/inflate/core.rs
+index 427460a..cadf340 100644
+--- a/miniz_oxide-0.8.9/src/inflate/core.rs
++++ b/miniz_oxide-0.8.9/src/inflate/core.rs
+@@ -1121,21 +1121,13 @@ fn apply_match(
+     let source_pos = out_pos.wrapping_sub(dist) & out_buf_size_mask;
+ 
+     if match_len == 3 {
+-        let out_slice = Cell::from_mut(out_slice).as_slice_of_cells();
+-        if let Some(dst) = out_slice.get(out_pos..out_pos + 3) {
+-            // Moving bounds checks before any memory mutation allows the optimizer
+-            // combine them together.
+-            let src = out_slice
+-                .get(source_pos)
+-                .zip(out_slice.get((source_pos + 1) & out_buf_size_mask))
+-                .zip(out_slice.get((source_pos + 2) & out_buf_size_mask));
+-            if let Some(((a, b), c)) = src {
+-                // For correctness, the memory reads and writes have to be interleaved.
+-                // Cells make it possible for read and write references to overlap.
+-                dst[0].set(a.get());
+-                dst[1].set(b.get());
+-                dst[2].set(c.get());
+-            }
++        // Patched for Rattle: no `Cell<[u8]>`. The same interleaved reads and writes, by index.
++        if out_pos + 3 <= out_slice.len() && (source_pos + 2) & out_buf_size_mask < out_slice.len()
++            && source_pos < out_slice.len()
++        {
++            out_slice[out_pos] = out_slice[source_pos];
++            out_slice[out_pos + 1] = out_slice[(source_pos + 1) & out_buf_size_mask];
++            out_slice[out_pos + 2] = out_slice[(source_pos + 2) & out_buf_size_mask];
+         }
+         return;
+     }

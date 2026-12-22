@@ -1,0 +1,12 @@
+diff --git a/memchr-2.8.4/src/lib.rs b/memchr-2.8.4/src/lib.rs
+index b310516..ad870ec 100644
+--- a/memchr-2.8.4/src/lib.rs
++++ b/memchr-2.8.4/src/lib.rs
+@@ -217,5 +217,6 @@ pub mod arch;
+ mod cow;
+ mod ext;
+ mod memchr;
+-pub mod memmem;
++// Patched for Rattle: `memmem` keeps its searchers in a `union`, which Rattle lacks.
++// pub mod memmem;
+ mod vector;

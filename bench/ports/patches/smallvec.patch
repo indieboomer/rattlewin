@@ -1,0 +1,165 @@
+diff --git a/smallvec-1.16.7/src/lib.rs b/smallvec-1.16.7/src/lib.rs
+index ce5c4c2..51d4a5d 100644
+--- a/smallvec-1.16.7/src/lib.rs
++++ b/smallvec-1.16.7/src/lib.rs
+@@ -142,7 +142,7 @@ use {
+     alloc::{
+         alloc::{
+             Layout,
+-            LayoutErr
++            LayoutError as LayoutErr
+         },
+         boxed::Box,
+         vec,
+@@ -700,84 +700,8 @@ where
+     }
+ }
+ 
+-#[cfg(feature = "union")]
+-union SmallVecData<A: Array> {
+-    inline: core::mem::ManuallyDrop<MaybeUninit<A>>,
+-    heap: (NonNull<A::Item>, usize)
+-}
+-
+-#[cfg(all(feature = "union", feature = "const_new"))]
+-impl<T, const N: usize> SmallVecData<[T; N]> {
+-    #[cfg_attr(docsrs, doc(cfg(feature = "const_new")))]
+-    #[inline]
+-    const fn from_const(inline: MaybeUninit<[T; N]>) -> Self {
+-        SmallVecData {
+-            inline: core::mem::ManuallyDrop::new(inline)
+-        }
+-    }
+-}
+-
+-#[cfg(feature = "union")]
+-impl<A: Array> SmallVecData<A> {
+-    #[inline]
+-    unsafe fn inline(&self) -> ConstNonNull<A::Item> {
+-        ConstNonNull::new(self.inline.as_ptr() as *const A::Item).unwrap()
+-    }
+-
+-    #[inline]
+-    unsafe fn inline_mut(&mut self) -> NonNull<A::Item> {
+-        NonNull::new(self.inline.as_mut_ptr() as *mut A::Item).unwrap()
+-    }
+-
+-    #[inline]
+-    fn from_inline(inline: MaybeUninit<A>) -> SmallVecData<A> {
+-        SmallVecData {
+-            inline: core::mem::ManuallyDrop::new(inline)
+-        }
+-    }
+-
+-    // Workaround for https://github.com/rust-lang/rust/issues/157743: when from_inline is
+-    // called with MaybeUninit::uninit(), rustc 1.93+ GVN propagates const
+-    // <uninit> into the ManuallyDrop::new() aggregate, causing LLVM to
+-    // materialize a global constant that MemCpyOpt then collapses into a
+-    // memset over the whole struct. Using assume_init() of a doubly-wrapped
+-    // MaybeUninit produces Immediate::Uninit instead of const <uninit>,
+-    // which codegen handles as undef without emitting any global. This
+-    // function also avoids introducing an intermediate local that would
+-    // inflate stack frames in debug builds.
+-    #[inline]
+-    fn empty() -> SmallVecData<A> {
+-        // SAFETY: ManuallyDrop<MaybeUninit<A>> is valid for any bit pattern
+-        // including uninitialized bytes, so assume_init() on a
+-        // MaybeUninit of that type is sound.
+-        SmallVecData {
+-            inline: unsafe { MaybeUninit::uninit().assume_init() }
+-        }
+-    }
+ 
+-    #[inline]
+-    unsafe fn into_inline(self) -> MaybeUninit<A> {
+-        core::mem::ManuallyDrop::into_inner(self.inline)
+-    }
+-
+-    #[inline]
+-    unsafe fn heap(&self) -> (ConstNonNull<A::Item>, usize) {
+-        (ConstNonNull(self.heap.0), self.heap.1)
+-    }
+ 
+-    #[inline]
+-    unsafe fn heap_mut(&mut self) -> (NonNull<A::Item>, &mut usize) {
+-        let h = &mut self.heap;
+-        (h.0, &mut h.1)
+-    }
+-
+-    #[inline]
+-    fn from_heap(ptr: NonNull<A::Item>, len: usize) -> SmallVecData<A> {
+-        SmallVecData {
+-            heap: (ptr, len)
+-        }
+-    }
+-}
+ 
+ #[cfg(not(feature = "union"))]
+ enum SmallVecData<A: Array> {
+@@ -2281,8 +2205,7 @@ trait SpecFrom<A: Array, S> {
+     fn spec_from(slice: S) -> SmallVec<A>;
+ }
+ 
+-#[cfg(feature = "specialization")]
+-mod specialization;
++
+ 
+ #[cfg(feature = "arbitrary")]
+ mod arbitrary;
+@@ -2317,14 +2240,15 @@ impl<A: Array> From<A> for SmallVec<A> {
+     fn from(array: A) -> SmallVec<A> { SmallVec::from_buf(array) }
+ }
+ 
+-impl<A: Array, I: SliceIndex<[A::Item]>> ops::Index<I> for SmallVec<A> {
+-    type Output = I::Output;
++// Patched for Rattle: `SliceIndex<[T]>` takes an unsized argument, so indexing goes through `Deref`.
++impl<A: Array> ops::Index<usize> for SmallVec<A> {
++    type Output = A::Item;
+ 
+-    fn index(&self, index: I) -> &I::Output { &(**self)[index] }
++    fn index(&self, index: usize) -> &A::Item { &self.as_slice()[index] }
+ }
+ 
+-impl<A: Array, I: SliceIndex<[A::Item]>> ops::IndexMut<I> for SmallVec<A> {
+-    fn index_mut(&mut self, index: I) -> &mut I::Output { &mut (&mut **self)[index] }
++impl<A: Array> ops::IndexMut<usize> for SmallVec<A> {
++    fn index_mut(&mut self, index: usize) -> &mut A::Item { &mut self.as_mut_slice()[index] }
+ }
+ 
+ #[allow(deprecated)]
+@@ -2416,20 +2340,7 @@ where A::Item: Clone
+     #[inline]
+     fn clone(&self) -> SmallVec<A> { SmallVec::from(self.as_slice()) }
+ 
+-    fn clone_from(&mut self, source: &Self) {
+-        // Inspired from `impl Clone for Vec`.
+-
+-        // drop anything that will not be overwritten
+-        self.truncate(source.len());
+-
+-        // self.len <= other.len due to the truncate above, so the
+-        // slices here are always in-bounds.
+-        let (init, tail) = source.split_at(self.len());
+-
+-        // reuse the contained values' allocations/resources.
+-        self.clone_from_slice(init);
+-        self.extend(tail.iter().cloned());
+-    }
++    // Patched for Rattle: `clone_from` is final, so the default one is used.
+ }
+ 
+ impl<A: Array, B: Array> PartialEq<SmallVec<B>> for SmallVec<A>
+@@ -2707,12 +2618,7 @@ pub trait ToSmallVec<A: Array> {
+     fn to_smallvec(&self) -> SmallVec<A>;
+ }
+ 
+-impl<A: Array> ToSmallVec<A> for [A::Item]
+-where A::Item: Copy
+-{
+-    #[inline]
+-    fn to_smallvec(&self) -> SmallVec<A> { SmallVec::from_slice(self) }
+-}
++// Patched for Rattle: no `impl ToSmallVec<A> for [A::Item]`, which neither side decides.
+ 
+ // Immutable counterpart for `NonNull<T>`.
+ #[repr(transparent)]

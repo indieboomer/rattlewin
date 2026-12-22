@@ -11,14 +11,16 @@
 //! `StackLimit` plus the usual reserve, so a call into Windows from a routine has room below.
 //!
 //! Nothing here reads arguments or the environment. The image has one thread, whose thread
-//! locals are the image's own (`r14` is 0). Of the system calls only `write` has a routine, and
-//! only a program that makes it gets one. A link that wants another fails with the call's name.
+//! locals are the image's own (`r14` is 0). Of the system calls only `write` and `report` have
+//! routines, and only a program that makes one gets it. A link that wants another fails with the
+//! call's name.
 //!
 //! | Routine   | On Windows                                                                   |
 //! |-----------|------------------------------------------------------------------------------|
 //! | Overflow  | `int3`: the process ends with STATUS_BREAKPOINT, 0x80000003                   |
 //! | Panic     | `ud2`: the process ends with STATUS_ILLEGAL_INSTRUCTION, 0xC000001D           |
 //! | write     | `WriteFile` to `GetStdHandle` of file 1 or 2; see `WRITE_CODE`                |
+//! | report    | `write` to file 2: a panic's message, before the library aborts              |
 //! | MapPages  | `VirtualAlloc`, committed read-write; see `MAP_CODE`                          |
 //! | UnmapPages| `VirtualFree` with `MEM_RELEASE`; see `UNMAP_CODE`                            |
 //! | RemapPages| null, so the heap maps anew and copies                                        |
@@ -34,8 +36,8 @@ use crate::{
 };
 use assembler::AluOp::{Cmp, Sub};
 use assembler::Instruction::{self, Alu, Lea, Mov, MovAbs, Ret, Store, ZeroExtend};
-use assembler::Register::{R8, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdx, Rsp};
-use assembler::RelativeOp::{Call, JumpIf};
+use assembler::Register::{R8, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
+use assembler::RelativeOp::{Call, Jump, JumpIf};
 use assembler::Source::{Imm, Reg};
 use assembler::{Address, Assembler, Condition, Width};
 use base::ItemId;
@@ -86,6 +88,9 @@ pub fn object(
     ];
     if wants_write(calls) {
         definitions.push(routine(write_symbol(), "_write", imported(&WRITE_CODE, WRITE_IMPORTS)));
+    }
+    if calls.has(ItemId::root("report")) {
+        definitions.push(routine(Runtime::SystemCall(ItemId::root("report")), "_report", report()));
     }
     let mut imports = fills.imports.clone();
     imports.push(main);
@@ -148,8 +153,21 @@ pub fn unwind(calls: &Calls) -> Vec<(Symbol, Vec<u8>)> {
     unwind
 }
 
+/// `report` goes through the `write` routine, so it wants one too.
 fn wants_write(calls: &Calls) -> bool {
-    calls.has(ItemId::root("write"))
+    calls.has(ItemId::root("write")) || calls.has(ItemId::root("report"))
+}
+
+/// The routine of the `report` system call, `fn(start, size) -> isize`: `write(2, start, size)`.
+/// It has no frame; the `write` routine returns to its caller. As there, a short write is not
+/// retried, which only shortens the message of a program that is about to abort.
+fn report() -> Code {
+    let mut asm = Assembler::new();
+    asm.emit(Mov(Rdx, Reg(Rsi)));
+    asm.emit(Mov(Rsi, Reg(Rdi)));
+    asm.emit(Mov(Rdi, Imm(2)));
+    asm.refer(Jump, Symbol::Runtime(write_symbol()));
+    asm.finish_short()
 }
 
 fn write_symbol() -> Runtime {

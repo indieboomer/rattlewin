@@ -1,0 +1,216 @@
+diff --git a/arrayvec-0.7.9/src/array_string.rs b/arrayvec-0.7.9/src/array_string.rs
+index 2cd0f59..e73b8a4 100644
+--- a/arrayvec-0.7.9/src/array_string.rs
++++ b/arrayvec-0.7.9/src/array_string.rs
+@@ -80,7 +80,7 @@ impl<const CAP: usize> ArrayString<CAP>
+     /// ```
+     pub const fn new_const() -> ArrayString<CAP> {
+         assert_capacity_limit_const!(CAP);
+-        ArrayString { xs: MakeMaybeUninit::ARRAY, len: 0 }
++        ArrayString { xs: MakeMaybeUninit::array(), len: 0 }
+     }
+ 
+     /// Return the length of the string.
+@@ -409,10 +409,7 @@ impl<const CAP: usize> ArrayString<CAP>
+         self
+     }
+ 
+-    /// Return a mutable string slice of the whole `ArrayString`.
+-    pub fn as_mut_str(&mut self) -> &mut str {
+-        self
+-    }
++    // Patched for Rattle: no `&mut str`.
+ 
+     /// Return a raw pointer to the string's buffer.
+     pub fn as_ptr(&self) -> *const u8 {
+@@ -437,17 +434,7 @@ impl<const CAP: usize> Deref for ArrayString<CAP>
+     }
+ }
+ 
+-impl<const CAP: usize> DerefMut for ArrayString<CAP>
+-{
+-    #[inline]
+-    fn deref_mut(&mut self) -> &mut str {
+-        unsafe {
+-            let len = self.len();
+-            let sl = slice::from_raw_parts_mut(self.as_mut_ptr(), len);
+-            str::from_utf8_unchecked_mut(sl)
+-        }
+-    }
+-}
++// Patched for Rattle: no `&mut str`, so no `DerefMut`.
+ 
+ impl<const CAP: usize> PartialEq for ArrayString<CAP>
+ {
+@@ -456,19 +443,9 @@ impl<const CAP: usize> PartialEq for ArrayString<CAP>
+     }
+ }
+ 
+-impl<const CAP: usize> PartialEq<str> for ArrayString<CAP>
+-{
+-    fn eq(&self, rhs: &str) -> bool {
+-        &**self == rhs
+-    }
+-}
++// Patched for Rattle: an impl with `str` or a slice as a trait argument was removed.
+ 
+-impl<const CAP: usize> PartialEq<ArrayString<CAP>> for str
+-{
+-    fn eq(&self, rhs: &ArrayString<CAP>) -> bool {
+-        self == &**rhs
+-    }
+-}
++// Patched for Rattle: an impl with `str` or a slice as a trait argument was removed.
+ 
+ impl<const CAP: usize> Eq for ArrayString<CAP> 
+ { }
+@@ -485,10 +462,7 @@ impl<const CAP: usize> Borrow<str> for ArrayString<CAP>
+     fn borrow(&self) -> &str { self }
+ }
+ 
+-impl<const CAP: usize> BorrowMut<str> for ArrayString<CAP>
+-{
+-    fn borrow_mut(&mut self) -> &mut str { self }
+-}
++// Patched for Rattle: an impl with `str` or a slice as a trait argument was removed.
+ 
+ impl<const CAP: usize> AsRef<str> for ArrayString<CAP>
+ {
+@@ -529,11 +503,6 @@ impl<const CAP: usize> Clone for ArrayString<CAP>
+     fn clone(&self) -> ArrayString<CAP> {
+         *self
+     }
+-    fn clone_from(&mut self, rhs: &Self) {
+-        // guaranteed to fit due to types matching.
+-        self.clear();
+-        self.try_push_str(rhs).ok();
+-    }
+ }
+ 
+ impl<const CAP: usize> PartialOrd for ArrayString<CAP>
+@@ -541,33 +510,11 @@ impl<const CAP: usize> PartialOrd for ArrayString<CAP>
+     fn partial_cmp(&self, rhs: &Self) -> Option<cmp::Ordering> {
+         (**self).partial_cmp(&**rhs)
+     }
+-    fn lt(&self, rhs: &Self) -> bool { **self < **rhs }
+-    fn le(&self, rhs: &Self) -> bool { **self <= **rhs }
+-    fn gt(&self, rhs: &Self) -> bool { **self > **rhs }
+-    fn ge(&self, rhs: &Self) -> bool { **self >= **rhs }
+ }
+ 
+-impl<const CAP: usize> PartialOrd<str> for ArrayString<CAP>
+-{
+-    fn partial_cmp(&self, rhs: &str) -> Option<cmp::Ordering> {
+-        (**self).partial_cmp(rhs)
+-    }
+-    fn lt(&self, rhs: &str) -> bool { &**self < rhs }
+-    fn le(&self, rhs: &str) -> bool { &**self <= rhs }
+-    fn gt(&self, rhs: &str) -> bool { &**self > rhs }
+-    fn ge(&self, rhs: &str) -> bool { &**self >= rhs }
+-}
++// Patched for Rattle: an impl with `str` or a slice as a trait argument was removed.
+ 
+-impl<const CAP: usize> PartialOrd<ArrayString<CAP>> for str
+-{
+-    fn partial_cmp(&self, rhs: &ArrayString<CAP>) -> Option<cmp::Ordering> {
+-        self.partial_cmp(&**rhs)
+-    }
+-    fn lt(&self, rhs: &ArrayString<CAP>) -> bool { self < &**rhs }
+-    fn le(&self, rhs: &ArrayString<CAP>) -> bool { self <= &**rhs }
+-    fn gt(&self, rhs: &ArrayString<CAP>) -> bool { self > &**rhs }
+-    fn ge(&self, rhs: &ArrayString<CAP>) -> bool { self >= &**rhs }
+-}
++// Patched for Rattle: an impl with `str` or a slice as a trait argument was removed.
+ 
+ impl<const CAP: usize> Ord for ArrayString<CAP>
+ {
+diff --git a/arrayvec-0.7.9/src/arrayvec.rs b/arrayvec-0.7.9/src/arrayvec.rs
+index e67fbee..d8765f2 100644
+--- a/arrayvec-0.7.9/src/arrayvec.rs
++++ b/arrayvec-0.7.9/src/arrayvec.rs
+@@ -100,7 +100,7 @@ impl<T, const CAP: usize> ArrayVec<T, CAP> {
+     /// ```
+     pub const fn new_const() -> ArrayVec<T, CAP> {
+         assert_capacity_limit_const!(CAP);
+-        ArrayVec { xs: MakeMaybeUninit::ARRAY, len: 0 }
++        ArrayVec { xs: MakeMaybeUninit::array(), len: 0 }
+     }
+ 
+     /// Return the number of elements in the `ArrayVec`.
+@@ -1234,19 +1234,6 @@ impl<T, const CAP: usize> Clone for ArrayVec<T, CAP>
+         array
+     }
+ 
+-    fn clone_from(&mut self, rhs: &Self) {
+-        // recursive case for the common prefix
+-        let prefix = cmp::min(self.len(), rhs.len());
+-        self[..prefix].clone_from_slice(&rhs[..prefix]);
+-
+-        if prefix < self.len() {
+-            // rhs was shorter
+-            self.truncate(prefix);
+-        } else {
+-            let rhs_elems = &rhs[self.len()..];
+-            self.extend_from_slice(rhs_elems);
+-        }
+-    }
+ }
+ 
+ impl<T, const CAP: usize> Hash for ArrayVec<T, CAP>
+@@ -1265,13 +1252,7 @@ impl<T, const CAP: usize> PartialEq for ArrayVec<T, CAP>
+     }
+ }
+ 
+-impl<T, const CAP: usize> PartialEq<[T]> for ArrayVec<T, CAP>
+-    where T: PartialEq
+-{
+-    fn eq(&self, other: &[T]) -> bool {
+-        **self == *other
+-    }
+-}
++// Patched for Rattle: an impl with `str` or a slice as a trait argument was removed.
+ 
+ impl<T, const CAP: usize> Eq for ArrayVec<T, CAP> where T: Eq { }
+ 
+@@ -1307,21 +1288,9 @@ impl<T, const CAP: usize> PartialOrd for ArrayVec<T, CAP> where T: PartialOrd {
+         (**self).partial_cmp(other)
+     }
+ 
+-    fn lt(&self, other: &Self) -> bool {
+-        (**self).lt(other)
+-    }
+ 
+-    fn le(&self, other: &Self) -> bool {
+-        (**self).le(other)
+-    }
+ 
+-    fn ge(&self, other: &Self) -> bool {
+-        (**self).ge(other)
+-    }
+ 
+-    fn gt(&self, other: &Self) -> bool {
+-        (**self).gt(other)
+-    }
+ }
+ 
+ impl<T, const CAP: usize> Ord for ArrayVec<T, CAP> where T: Ord {
+diff --git a/arrayvec-0.7.9/src/utils.rs b/arrayvec-0.7.9/src/utils.rs
+index b8e5ddb..a177aaa 100644
+--- a/arrayvec-0.7.9/src/utils.rs
++++ b/arrayvec-0.7.9/src/utils.rs
+@@ -3,9 +3,11 @@ use std::mem::MaybeUninit;
+ 
+ pub(crate) struct MakeMaybeUninit<T, const N: usize>(PhantomData<fn() -> T>);
+ 
++// Patched for Rattle: a constant can't depend on `T`, so the array comes from a function.
+ impl<T, const N: usize> MakeMaybeUninit<T, N> {
+-    pub(crate) const VALUE: MaybeUninit<T> = MaybeUninit::uninit();
+-
+-    pub(crate) const ARRAY: [MaybeUninit<T>; N] = [Self::VALUE; N];
++    #[inline(always)]
++    pub(crate) const fn array() -> [MaybeUninit<T>; N] {
++        // An array of `MaybeUninit` needs no initialization.
++        unsafe { MaybeUninit::<[MaybeUninit<T>; N]>::uninit().assume_init() }
++    }
+ }
+-

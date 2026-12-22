@@ -1,0 +1,13 @@
+diff --git a/itoa-1.0.19/src/lib.rs b/itoa-1.0.19/src/lib.rs
+index cf4ebbe..dead443 100644
+--- a/itoa-1.0.19/src/lib.rs
++++ b/itoa-1.0.19/src/lib.rs
+@@ -249,7 +249,7 @@ unsafe fn slice_buffer_to_str(buf: &[MaybeUninit<u8>], offset: usize) -> &str {
+     let written = unsafe { buf.get_unchecked(offset..) };
+     // SAFETY: (`assume_init_ref`) All buf content since offset is set.
+     // SAFETY: (`from_utf8_unchecked`) Writes use ASCII from the lookup table exclusively.
+-    unsafe { str::from_utf8_unchecked(&*(written as *const [MaybeUninit<u8>] as *const [u8])) }
++    unsafe { str::from_utf8_unchecked(core::slice::from_raw_parts(written.as_ptr() as *const u8, written.len())) }
+ }
+ 
+ trait Unsigned: Integer {

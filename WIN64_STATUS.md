@@ -333,7 +333,11 @@ The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 
 ## Next steps
 
 1. Done: [bench/speed/SPEED_REPORT.md](bench/speed/SPEED_REPORT.md). Rattle `-O3` is 1.11× clang `-O2` (geometric mean of six kernels), and `-Oz` is 1.13× with the smallest images of all. To look at next: collatz (1.56×) and fib (1.27×).
-2. The porting test of real Rust crates: [bench/ports/PLAN.md](bench/ports/PLAN.md).
+2. Done: [bench/ports/PORT_REPORT.md](bench/ports/PORT_REPORT.md).
+   - 6 of 12 crates from crates.io build unchanged, and 9 of 12 after mechanical patches.
+   - All 9 match `rustc`'s output on Linux, and on Windows in three profiles.
+   - Blocked: memchr (`core::arch`), smallvec and arrayvec (raw pointers to slices).
+   - Compiler `rattle-win64-e5bb344f` adds the `report` routine, so code that can panic links on Win64.
 3. B02 to 1024 B: let system-call routines on Win64 declare what they destroy, so `_write` saves nothing. Also look at `_start`.
 4. Report the two upstream O3 miscompiles (above).
 5. Prove a load away from the preferred base on Windows for an image with relocations.
