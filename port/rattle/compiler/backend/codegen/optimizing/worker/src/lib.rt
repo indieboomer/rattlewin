@@ -64,6 +64,14 @@ impl Worker {
         self.options.win64_frames = is_used;
     }
 
+    /// Small code for `-Oz`: no unrolling, no vectors, no doubled instructions. As with frames,
+    /// each build says so.
+    pub fn use_size(&mut self, is_for_size: bool) {
+        self.options.unrolls = !is_for_size;
+        self.options.vectorizes = !is_for_size;
+        self.options.doubles = !is_for_size;
+    }
+
     /// What the first of them follows.
     pub fn profile_of(workers: &[Worker]) -> Arc<Profile> {
         match workers.first() {

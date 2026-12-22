@@ -402,7 +402,7 @@ pub fn link_program_win64(
     // A system call that the runtime has no routine for stays undefined, and the link names it.
     let calls = system_calls::in_objects(&objects, pool);
     let main = declare_main(main_crate);
-    link_win64(objects, main, &calls, &fills, limits, config, stack, for_size)
+    link_win64(objects, main, &calls, &fills, limits, config, stack, for_size, for_size)
 }
 
 /// Links a whole program that O3 compiled, as `link_program_win64` links crates' objects.
@@ -419,7 +419,8 @@ pub fn link_code_win64(
         calls,
         fills,
     } = code;
-    link_win64(vec![object], entry, &calls, &fills, limits, config, stack, for_size)
+    // O3 code keeps its 16-byte alignment.
+    link_win64(vec![object], entry, &calls, &fills, limits, config, stack, for_size, false)
 }
 
 fn link_win64(
@@ -430,7 +431,8 @@ fn link_win64(
     limits: CompilationConfig,
     config: RuntimeConfig,
     stack: u64,
-    for_size: bool,
+    prunes: bool,
+    packs: bool,
 ) -> Result<pe::Linked, Win64Error> {
     let reserve = tables::stack_reserve();
     objects.push(runtime::win64::object(main, calls, fills, config, stack, reserve));
@@ -443,7 +445,8 @@ fn link_win64(
         stack_commit: stack,
         unwind: runtime::win64::unwind(calls),
         frames: Some(win64_frames()),
-        prunes: for_size,
+        prunes,
+        packs,
     };
     let linked = pe::link(&objects, &options);
     std::mem::forget(objects);

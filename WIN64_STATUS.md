@@ -300,13 +300,42 @@ Both involve narrowing to `u8`. They are not ours to fix here. `tests/win64/fram
 
 **Not covered yet:** the startup thunk (`sub rsp,0x28`, then calls) and the table runtime have no unwind data, as before. Unwinding through them only matters for a handler, and we have none.
 
+## `-Oz` on O3 (2026-12-22)
+
+Compiler `rattle-win64-d739c44c`. `-Oz` alone now means O3 tuned for size. `-Oz --baseline` is the earlier profile: the baseline generator with a link for size. `-O3` with `object` is still refused, and nothing needs it: an O3 build reads the libraries' `.rtb` bodies.
+
+What `-Oz` changes:
+- **The MIR optimizer** (`build/src/config.rt`, `Config::for_size`) keeps O3's specialization, which is what leaves the table runtime out. It cuts inlining to 64 statements per function and inlines no more at hot calls than anywhere (`hot_size = tiny_size`).
+- **The O3 worker** turns off unrolling, vectorizing and the doubling of 128-bit instructions (`Worker::use_size`). It is set on every build, as reused workers would otherwise keep it.
+- **The link** prunes to what the start reaches and merges `.rdata` into `.text`, as `-Oz --baseline` does. It keeps 16-byte code alignment, though, because O3 aligns its constant pool from the function's start (`pe::Options.packs`, now separate from `prunes`).
+
+| program | `--baseline` | `-Oz --baseline` | **`-Oz`** | `-O3` | `-Oz` on Windows |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `exit0` / `exit42` / `exit255` | 38912 | 1024 | **1024** | 38400 | PASS |
+| `hello` (`std::io`) | 139776 | 125952 | **1536** | 47104 | exact bytes, PASS |
+| `hello_raw` | 41472 | 19968 | **1536** | 38400 | exact bytes, PASS |
+| `generic` | 56320 | 50688 | **1024** | 38400 | exit 77, PASS |
+| `frames` | 40448 | 19456 | **1536** | 39936 | exit 61, PASS |
+| `deep` | 39424 | 2048 | **1024** | 38400 | 0x80000003, PASS |
+| `overflow` | 38912 | 1536 | 1024 | 38400 | exit 0, correct for O3 (see above) |
+| `compute` | 39936 | 18944 | 1536 | 38912 | 0xC0000005, the upstream O3 bug |
+
+All 40 runs pass except `compute` at `-Oz` and `-O3`. All `-Oz` images pass `pecheck` and `pdata_cover`.
+
+`hello.rt`, through `std::io`, comes out as 489 B of code:
+- `main`: 99 B, a loop around `_write`, with the heap gone;
+- `_start`: 125 B;
+- `_overflow`: 3 B;
+- `_write`: 262 B.
+
+The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 B file block too many for 1024. Of `_write`'s 262 B, ~140 B save and restore `xmm0`–`xmm5`, `rdx` and `r8`–`r10` around `WriteFile`. Rattle code expects a system call to keep registers as Linux's `syscall` does. If callers knew which registers the routine destroys, `hello` would fit in 1024 B and tie C.
+
 ## Next steps
 
-1. An `-Oz` profile on top of O3, to bring every image down toward `hello`'s 47 KB and below:
-   - prune unreachable items with 16-byte alignment for code with a constant pool;
-   - turn off `unrolls`, `vectorizes` and `doubles`;
-   - lower the inlining and block-copying budgets.
-2. Report the two upstream O3 miscompiles (above).
-3. Prove a load away from the preferred base on Windows for an image with relocations.
-4. The table runtime's frames below `rsp` and its missing unwind data (see the audit): document it as a known limit, or give the runtime frames.
-5. B03–B05 (GUI, WGL).
+1. Benchmarks against C: speed kernels in Rattle and C (clang `-O2`/`-Oz`, MSVC `/O2`/`/O1`), sizes, compile time and memory, across the Rattle compilers built so far.
+2. The porting test of real Rust crates: [bench/ports/PLAN.md](bench/ports/PLAN.md).
+3. B02 to 1024 B: let system-call routines on Win64 declare what they destroy, so `_write` saves nothing. Also look at `_start`.
+4. Report the two upstream O3 miscompiles (above).
+5. Prove a load away from the preferred base on Windows for an image with relocations.
+6. The table runtime's frames below `rsp` and its missing unwind data (see the audit). This matters less now, since `-Oz` links no table runtime in any test.
+7. B03–B05 (GUI, WGL).

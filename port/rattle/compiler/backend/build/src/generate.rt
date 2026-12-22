@@ -45,6 +45,7 @@ where
     let mut backends = take(generator, workers);
     for backend in backends.iter_mut() {
         backend.worker.use_win64_frames(win64);
+        backend.worker.use_size(config.is_for_size());
     }
     let code = lanes::whole_program(
         &parts,

@@ -14,7 +14,10 @@ use std::sync::Arc;
 
 #[never_panics]
 pub fn of(arguments: &Arguments<'_>) -> Config {
-    let config = of_level(arguments);
+    let mut config = of_level(arguments);
+    if arguments.is_for_size && matches!(arguments.level(), Level::O3) {
+        config = config.for_size();
+    }
     match arguments.target {
         Target::Linux => config,
         Target::Win64NoCrt => config.with_win64_frames(),

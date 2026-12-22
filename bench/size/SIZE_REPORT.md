@@ -1,6 +1,6 @@
 # Size report
 
-Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle B01 at `-Oz` ties C_min; B02 is far behind.**
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Only B01 and B02 have C baselines so far. Rattle B01 at `-Oz` ties C_min. B02 at `-Oz` (O3 tuned for size) is 1536 B, one file block more than C.**
 
 ## C_min so far
 
@@ -46,9 +46,14 @@ The short-tail layout keeps NX, ASLR, unwind data and imports. It breaks only th
 | B01 (`tests/win64/exit42.rt`) | `-O3` | 38400 | 1024 | 37.5× | exit 42, PASS |
 | B02 (`tests/win64/hello.rt`, `std::io`) | `-O3` | 47104 | 1024 | 46.0× | exact bytes, exit 0, PASS |
 | B02 (`tests/win64/hello_raw.rt`, `write` call) | `-O3` | 38400 | 1024 | 37.5× | exact bytes, exit 0, PASS |
+| B01 (`tests/win64/exit42.rt`) | **`-Oz` (O3)** | **1024** | 1024 | **1.00× (tie)** | exit 42, PASS |
+| B02 (`tests/win64/hello.rt`, `std::io`) | **`-Oz` (O3)** | **1536** | 1024 | **1.50×** | exact bytes, exit 0, PASS |
+| B02 (`tests/win64/hello_raw.rt`, `write` call) | `-Oz` (O3) | 1536 | 1024 | 1.50× | exact bytes, exit 0, PASS |
 
 B01 at `-Oz` is a header block plus one 512 B block holding code, constants, imports, unwind data and `.pdata` (184 B of code, `.rdata` merged into `.text` as in the C baseline). It ties C_min; beating it needs a layout outside the PE format's letter (see above), which is the owner's decision.
 
 B02's gap is the table runtime, which baseline code reaches as soon as it uses a generic function, and for `hello.rt` the heap that `std::io` uses (68 KB). Step 2 cuts the runtime's layout engine for named types when the program links no type recipe (29 KB → ~14 KB in `hello_raw`). The rest needs generics specialized at compile time ([WIN64_STATUS.md](../../WIN64_STATUS.md)).
 
 `-O3` (compiler `rattle-win64-52e38c23`, frames with a reserved `rbp`) specializes all generics. That takes `hello.rt` from 126 KB to 47 KB. Its link does not prune yet, so every image keeps the ~32 KB table runtime. An `-Oz` profile on top of O3 is the next step for B02 ([WIN64_STATUS.md](../../WIN64_STATUS.md)).
+
+`-Oz` is now O3 tuned for size (compiler `rattle-win64-d739c44c`); the rows above marked `-Oz` without "(O3)" are the earlier baseline profile, now `-Oz --baseline`. At `-Oz`, `hello.rt` through `std::io` links neither the table runtime nor the heap: 489 B of code, of which the `_write` routine is 262 B. ~140 B of that saves registers around `WriteFile`, and without it B02 would tie C at 1024 B.

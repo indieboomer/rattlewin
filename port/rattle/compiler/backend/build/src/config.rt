@@ -29,6 +29,9 @@ pub struct Config {
     uses_copies: bool,
     /// Whether frames are opened as Windows x64 requires, with nothing written below `rsp`.
     win64_frames: bool,
+    /// Whether the optimizing generator makes small code: no unrolling, no vectors, and little
+    /// inlining.
+    for_size: bool,
 }
 
 /// The settings of the MIR optimizer.
@@ -88,6 +91,7 @@ impl Config {
             optimizes_library: false,
             uses_copies: false,
             win64_frames: false,
+            for_size: false,
         }
     }
 
@@ -133,6 +137,7 @@ impl Config {
             optimizes_library: false,
             uses_copies: true,
             win64_frames: false,
+            for_size: false,
         }
     }
 
@@ -145,6 +150,7 @@ impl Config {
             optimizes_library: false,
             uses_copies: false,
             win64_frames: false,
+            for_size: false,
         }
     }
 
@@ -174,6 +180,21 @@ impl Config {
         self.win64_frames
     }
 
+    /// The same, for small code (`-Oz`). The specializer still copies generic code, which is what
+    /// leaves the table runtime out, but inlining adds little and hot calls get no more than any.
+    pub fn for_size(mut self) -> Config {
+        self.for_size = true;
+        if let Some(optimizer) = &mut self.optimizer {
+            optimizer.budget.inlining_fuel = 64;
+            optimizer.budget.hot_size = optimizer.budget.tiny_size;
+        }
+        self
+    }
+
+    pub fn is_for_size(&self) -> bool {
+        self.for_size
+    }
+
     pub fn optimizer(&self) -> Option<Optimizer> {
         self.optimizer
     }
@@ -200,6 +221,7 @@ impl Config {
     /// Keeps the frame style across a change of preset.
     fn with_frames_of(mut self, other: &Config) -> Config {
         self.win64_frames = other.win64_frames;
+        self.for_size = other.for_size;
         self
     }
 

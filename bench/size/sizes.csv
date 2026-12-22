@@ -18,3 +18,6 @@ B02,Rattle,rattle-win64-244089c1,Oz-raw,19968,3,11,ok,pass,254426a40496a4de,"hel
 B01,Rattle,rattle-win64-52e38c23,O3,38400,3,3,ok,pass,b9945a6c31d84c4e,"exit42.rt -O3, rbp-framed; no pruning, table runtime ~32 KB"
 B02,Rattle,rattle-win64-52e38c23,O3,47104,3,15,ok,pass,e97d94c181af9560,"hello.rt (std::io) -O3: generics specialized"
 B02,Rattle,rattle-win64-52e38c23,O3-raw,38400,3,5,ok,pass,b03c3e566e1d1aa1,"hello_raw.rt -O3; no pruning"
+B01,Rattle,rattle-win64-d739c44c,Oz-O3,1024,2,1,ok,pass,7ac794d232ec83b3,"exit42.rt -Oz: O3 for size, pruned link, 16-byte code alignment"
+B02,Rattle,rattle-win64-d739c44c,Oz-O3,1536,2,3,ok,pass,ee1c9ba0e20a0e55,"hello.rt (std::io) -Oz: no table runtime, no heap; 489 B code, _write 262 B"
+B02,Rattle,rattle-win64-d739c44c,Oz-O3-raw,1536,2,3,ok,pass,e2d2098240f83bae,"hello_raw.rt -Oz (O3)"

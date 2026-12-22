@@ -86,6 +86,9 @@ pub struct Options {
     /// Keep only the items that the start reaches, through code's relocations and statics'
     /// pointers. Their imports and unwind data go with them.
     pub prunes: bool,
+    /// Pack code with no alignment between functions. O3 code aligns its constant pool to 16 from
+    /// its function's start, so it can't be packed.
+    pub packs: bool,
 }
 
 /// Code whose bytes start with `prologue` gets `unwind`, which all of it shares.
@@ -160,8 +163,8 @@ pub fn link(objects: &[Object], options: &Options) -> Result<Linked, Error> {
         let cut = Symbol::Runtime(Runtime::Table(LAY_OUT_NAMED));
         kept = keep(objects, true, Some((cut, Symbol::Runtime(Runtime::Overflow))));
     }
-    // `-Oz` packs functions: Win64 asks no alignment of code, only of its unwind data.
-    let code_alignment = if options.prunes { 1 } else { CODE_ALIGNMENT };
+    // `-Oz --baseline` packs functions: Win64 asks no alignment of code, only of its unwind data.
+    let code_alignment = if options.packs { 1 } else { CODE_ALIGNMENT };
     let (places, mut sizes) = measure(objects, &kept, code_alignment)?;
     check_imports(objects, &places)?;
     let start = match places.get(&Symbol::Runtime(Runtime::Start).key()) {
