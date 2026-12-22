@@ -189,7 +189,7 @@ impl Saves {
 }
 
 /// Numbers the cells again, and says which they are now.
-pub fn raise(f: &mut Func, sigs: &Signatures) -> Saves
+pub fn raise(f: &mut Func, sigs: &Signatures, win64: bool) -> Saves
     requires { Sized f.old }
     ensures { Sized f.new }
 {
@@ -203,7 +203,7 @@ pub fn raise(f: &mut Func, sigs: &Signatures) -> Saves
         return saves;
     }
     let incoming = ids_func::stack_words(sigs, sigs.of[f.id.id as usize].params);
-    let Fitted::Frame { frame } = frame::fit(f, incoming) else {
+    let Fitted::Frame { frame } = frame::fit(f, incoming, win64) else {
         return saves;
     };
     if frame.lowered {

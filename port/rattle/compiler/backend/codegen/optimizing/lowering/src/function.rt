@@ -126,12 +126,14 @@ pub struct Lowering<'a> {
     pub(crate) ceding: Vec<Option<Spot>>,
 }
 
-/// Declines a function that it doesn't cover.
+/// Declines a function that it doesn't cover. With `win64`, a generic function's wrapper opens a
+/// Win64 frame.
 pub fn lower<'a, level l>(
     id: ItemId,
     function: &'a Function<'a>,
     layouts: &'a Layouts<'a>,
     signatures: &'a Signatures<'a>,
+    win64: bool,
 ) -> Result<Lowered, Declined>
 where
     l >= 1,
@@ -148,7 +150,7 @@ where
         return Err(reason);
     }
     if function.generics.parameter_count > 0 {
-        return crate::shared::lower_shared(id, function, layouts, signatures);
+        return crate::shared::lower_shared(id, function, layouts, signatures, win64);
     }
 
     let cuts = pieces::cuts(layouts, &local_types(function));

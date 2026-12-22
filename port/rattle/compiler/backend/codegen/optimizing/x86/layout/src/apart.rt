@@ -539,7 +539,7 @@ pub fn by_use(f: &mut Func, s: &mut Scratch)
     s.rename(f);
 }
 
-pub fn spread(f: &mut Func, sigs: &Signatures, s: &mut Scratch)
+pub fn spread(f: &mut Func, sigs: &Signatures, win64: bool, s: &mut Scratch)
     requires { Sized f.old }
     ensures { Sized f.new }
 {
@@ -551,7 +551,7 @@ pub fn spread(f: &mut Func, sigs: &Signatures, s: &mut Scratch)
         return;
     }
     let incoming = ids_func::stack_words(sigs, sigs.of[f.id.id as usize].params);
-    let Fitted::Frame { frame } = frame::fit(f, incoming) else {
+    let Fitted::Frame { frame } = frame::fit(f, incoming, win64) else {
         return;
     };
     if (frame.top as usize) < 8 * (KEYS - CALLEE_WORDS) {

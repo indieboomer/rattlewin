@@ -59,6 +59,11 @@ impl Worker {
         self.profile = profile;
     }
 
+    /// Workers serve one build after another, so each build says which frames it wants.
+    pub fn use_win64_frames(&mut self, is_used: bool) {
+        self.options.win64_frames = is_used;
+    }
+
     /// What the first of them follows.
     pub fn profile_of(workers: &[Worker]) -> Arc<Profile> {
         match workers.first() {

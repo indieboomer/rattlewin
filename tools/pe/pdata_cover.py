@@ -15,7 +15,14 @@ import re
 import struct
 import sys
 
-PROLOGUE = bytes.fromhex("488d6424f848892c244889e5")
+# The Win64 prologue `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`. Both Rattle encoders write
+# `mov rbp,rsp` as 48 8b ec; the other encoding (48 89 e5) is listed too. An earlier version
+# looked only for that one, so it never found a framed item without .pdata.
+PROLOGUES = (
+    bytes.fromhex("488d6424f848892c24488bec"),
+    bytes.fromhex("488d6424f848892c244889e5"),
+)
+PROLOGUE_SIZE = 12
 
 
 def sections(image: bytes):
@@ -62,7 +69,7 @@ def main() -> int:
         if size == 0 or rva in seen:
             continue
         seen.add(rva)
-        opens = read(image, found, rva, len(PROLOGUE)) == PROLOGUE
+        opens = read(image, found, rva, PROLOGUE_SIZE) in PROLOGUES
         if rva in entries:
             framed += 1
             if entries[rva] != rva + size:

@@ -1,0 +1,43 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A frame of three pages that calls out. O3 lowers such a frame to a multiple of 64 for its
+//! wide stores, so on Win64 this covers the prologue with a lowered frame. Exits with 61.
+//! (`compute.rt` does the same in one function, which upstream O3 miscompiles: the fill loop
+//! loses its exit.)
+
+fn fill(buffer: &mut [u8], seed: u8) {
+    let mut i = 0;
+    while i < buffer.len() {
+        buffer[i] = seed.wrapping_add((i * 7) as u8);
+        i += 1;
+    }
+}
+
+fn sum(buffer: &[u8]) -> u32 {
+    let mut total = 0u32;
+    let mut i = 0;
+    while i < buffer.len() {
+        total = total.wrapping_add(buffer[i] as u32);
+        i += 1;
+    }
+    total
+}
+
+/// A frame of three pages, which calls out.
+fn wide(seed: u8) -> u32 {
+    let mut buffer = [0u8; 10_000];
+    fill(&mut buffer, seed);
+    sum(&buffer)
+}
+
+fn main() -> u8 {
+    let total = wide(3);
+    let mut expected = 0u32;
+    let mut i = 0usize;
+    while i < 10_000 {
+        expected = expected.wrapping_add(3u8.wrapping_add((i * 7) as u8) as u32);
+        i += 1;
+    }
+    if total == expected { 61 } else { 1 }
+}

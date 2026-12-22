@@ -7,7 +7,7 @@ Linux. A Win64 build reads `{stem}.win64.rto` instead. This makes those: it asks
 
     python3 tools/win64_lib.py RATTLE OUT [CRATE...]     (in the Bazel workspace)
 
-OUT then holds, for each crate, `NAME.rti` and `NAME.rtc` (links to Bazel's) and
+OUT then holds, for each crate, `NAME.rti`, `NAME.rtc` and `NAME.rtb` (links to Bazel's) and
 `NAME.win64.rto`. Pass `NAME=OUT/NAME.rti` to `rattle build --target x86_64-windows-nocrt`.
 """
 
@@ -79,7 +79,8 @@ def main() -> None:
     for name in crates:
         action = by_name[name]
         stem = os.path.join(execroot, action["output"].removesuffix(".baseline.rto"))
-        for extension in ("rti", "rtc"):
+        # `.rtb` holds the crate's MIR bodies, which `rattle build -O3` compiles again.
+        for extension in ("rti", "rtc", "rtb"):
             link = os.path.join(out, f"{name}.{extension}")
             if os.path.lexists(link):
                 os.remove(link)

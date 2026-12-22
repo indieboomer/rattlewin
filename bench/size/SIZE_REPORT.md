@@ -43,7 +43,12 @@ The short-tail layout keeps NX, ASLR, unwind data and imports. It breaks only th
 | B02 (`tests/win64/hello.rt`, `std::io`) | `-Oz` | 125952 | 1024 | 123.0× | exact bytes, exit 0, PASS |
 | B02 (`tests/win64/hello_raw.rt`, `write` call) | `-Oz` step 1 | 34816 | 1024 | 34.0× | exact bytes, exit 0, PASS |
 | B02 (`tests/win64/hello_raw.rt`, `write` call) | **`-Oz` step 2** | **19968** | 1024 | 19.5× | exact bytes, exit 0, PASS |
+| B01 (`tests/win64/exit42.rt`) | `-O3` | 38400 | 1024 | 37.5× | exit 42, PASS |
+| B02 (`tests/win64/hello.rt`, `std::io`) | `-O3` | 47104 | 1024 | 46.0× | exact bytes, exit 0, PASS |
+| B02 (`tests/win64/hello_raw.rt`, `write` call) | `-O3` | 38400 | 1024 | 37.5× | exact bytes, exit 0, PASS |
 
 B01 at `-Oz` is a header block plus one 512 B block holding code, constants, imports, unwind data and `.pdata` (184 B of code, `.rdata` merged into `.text` as in the C baseline). It ties C_min; beating it needs a layout outside the PE format's letter (see above), which is the owner's decision.
 
 B02's gap is the table runtime, which baseline code reaches as soon as it uses a generic function, and for `hello.rt` the heap that `std::io` uses (68 KB). Step 2 cuts the runtime's layout engine for named types when the program links no type recipe (29 KB → ~14 KB in `hello_raw`). The rest needs generics specialized at compile time ([WIN64_STATUS.md](../../WIN64_STATUS.md)).
+
+`-O3` (compiler `rattle-win64-52e38c23`, frames with a reserved `rbp`) specializes all generics. That takes `hello.rt` from 126 KB to 47 KB. Its link does not prune yet, so every image keeps the ~32 KB table runtime. An `-Oz` profile on top of O3 is the next step for B02 ([WIN64_STATUS.md](../../WIN64_STATUS.md)).

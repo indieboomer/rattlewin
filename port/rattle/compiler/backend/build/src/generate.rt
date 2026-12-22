@@ -40,7 +40,12 @@ where
     }
 
     let generator = config.generator();
+    let win64 = config.win64_frames();
+    context.use_win64_frames(win64);
     let mut backends = take(generator, workers);
+    for backend in backends.iter_mut() {
+        backend.worker.use_win64_frames(win64);
+    }
     let code = lanes::whole_program(
         &parts,
         &crate::exposed::ids(copies),
@@ -59,9 +64,15 @@ where
         runtime,
         ..
     } = program;
-    let (bytes, unlinked) = executable_beside(
-        pieces, crates, copies, assembly, main, limits, runtime, pool,
-    )?;
+    let (bytes, unlinked, code) = if win64 {
+        let (code, unlinked) = codegen::code_win64(pieces, crates, copies, assembly, main, limits, pool)?;
+        (link::Rope::from_vec(Vec::new()), unlinked, Some(code))
+    } else {
+        let (bytes, unlinked) = executable_beside(
+            pieces, crates, copies, assembly, main, limits, runtime, pool,
+        )?;
+        (bytes, unlinked, None)
+    };
 
     let mut notes = fallbacks::of(
         &parts,
@@ -81,6 +92,7 @@ where
         rewrites: optimized.runs.len(),
         fallbacks: notes,
         retries: Vec::new(),
+        win64: code,
     })
 }
 

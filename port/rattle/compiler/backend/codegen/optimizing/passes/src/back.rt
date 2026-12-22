@@ -30,6 +30,9 @@ use x64_machine::X64;
 /// `r14` finds the thread's locals, and `r15` is its stack's limit.
 const RESERVED_REGISTERS: u64 = 0xC000;
 
+/// `rbp`, which a Win64 frame keeps as its frame pointer.
+const FRAME_POINTER: u64 = 1 << 5;
+
 /// How many more operations on single floats than twice those on lanes make a function scalar.
 const SCALAR_MARGIN: usize = 16;
 
@@ -139,14 +142,21 @@ where
     }
 {
     hooks::selected(&*back.selected);
+    let win64 = options.win64_frames;
+    // A Win64 frame keeps `rbp` for itself, so no second base points into the frame.
     let base = match x64_layout::base::wanted(back.selected) {
-        Some(reg) if x64_layout::base::uses_frame(back.selected) => Some(reg),
+        Some(reg) if !win64 && x64_layout::base::uses_frame(back.selected) => Some(reg),
         _ => None,
     };
     let base_bit = bit_of(base);
+    let spared = if win64 {
+        RESERVED_REGISTERS | FRAME_POINTER
+    } else {
+        RESERVED_REGISTERS | base_bit
+    };
     let choices = register_alloc::Choices {
         splits: options.splits_live_ranges,
-        spared: RESERVED_REGISTERS | base_bit,
+        spared,
         base: base_bit,
     };
     let counts = counts::of_selected(back);
@@ -163,9 +173,9 @@ where
     check(Pass::Allocate, outcome)?;
 
     apart::by_use(back.allocated, back.apart);
-    apart::spread(back.allocated, signatures, back.apart);
-    let saves = x64_layout::saves::raise(back.allocated, signatures);
-    x64_layout::base::plant(back.allocated, signatures, base, back.base);
+    apart::spread(back.allocated, signatures, win64, back.apart);
+    let saves = x64_layout::saves::raise(back.allocated, signatures, win64);
+    x64_layout::base::plant(back.allocated, signatures, base, win64, back.base);
     saves.gather(back.allocated);
     let sharing = share::Options {
         shares: options.shares_tails,

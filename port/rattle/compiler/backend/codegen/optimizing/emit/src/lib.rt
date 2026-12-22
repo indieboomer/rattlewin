@@ -67,11 +67,14 @@ pub enum Declined {
     Assemble,
 }
 
+/// With `win64`, the frames are Win64 frames: see `x64_layout::frame::Frame.win64`. Then `rsp`
+/// stays where the frame put it, and no base points into the frame.
 pub fn emit(
     graph: &Graph,
     function: &Func,
     signatures: &Signatures,
     pool: &[u64],
+    win64: bool,
     tables: &mut Tables,
 ) -> Result<object::Code, Declined>
     requires { Sized function.now × Ready_ tables.old }
@@ -85,6 +88,7 @@ pub fn emit(
     let outcome = x64_layout::lay_out(
         function,
         signatures,
+        win64,
         &mut tables.laid_out,
         &mut tables.layout,
     );
@@ -101,7 +105,7 @@ pub fn emit(
     {
         return Err(Declined::Convention);
     }
-    if !scan::is_ordinary(graph, items) {
+    if !scan::is_ordinary(graph, items, win64) {
         return Err(Declined::Scan);
     }
 
@@ -117,10 +121,16 @@ pub fn emit(
         pushes: false,
         base: false,
     };
-    let plan = delay::choose(graph, items, labels, ranks, frame, &mut refused);
-    let bases = base::choose(graph, items, labels, &mut refused);
+    // A late frame and pushes move `rsp` in the body, and a bare stance uses the red zone, which
+    // Windows doesn't keep. The frame pointer serves as the base.
+    let (plan, bases) = if win64 {
+        (plan::prompt(graph, items, frame), base::none())
+    } else {
+        let plan = delay::choose(graph, items, labels, ranks, frame, &mut refused);
+        (plan, base::choose(graph, items, labels, &mut refused))
+    };
     tables.refused = refused;
-    let lines = rewrite::rewrite(graph, items, size, &plan, &bases);
+    let lines = rewrite::rewrite(graph, items, size, &plan, &bases, win64);
     let encoded = encode::encode(
         &lines,
         &tables.laid_out,

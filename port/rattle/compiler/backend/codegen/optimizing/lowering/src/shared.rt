@@ -121,6 +121,7 @@ pub fn lower_shared<'a, level l>(
     function: &'a Function<'a>,
     layouts: &'a Layouts<'a>,
     signatures: &'a Signatures<'a>,
+    win64: bool,
 ) -> Result<Lowered, Declined>
 where
     l >= 1,
@@ -196,7 +197,7 @@ where
     if !wrapper::are_in_scope(frame.chains.as_slice(), &function.generics) {
         return Err(Declined::IllTyped);
     }
-    let wrapper = wrap(id, parameters.locations.as_slice(), frame, &mut slots)?;
+    let wrapper = wrap(id, parameters.locations.as_slice(), frame, win64, &mut slots)?;
     let graph = out.finish(&parameters.registers);
     if callees::has_long_row(&graph) {
         return Err(Declined::ManyWords);
@@ -214,6 +215,7 @@ fn wrap(
     id: ItemId,
     locations: &[At],
     frame: Frame,
+    win64: bool,
     slots: &mut tables::Slots,
 ) -> Result<Code, Declined>
     requires places {
@@ -239,6 +241,7 @@ fn wrap(
         stack_words: wrapper::stack_words(locations) as u32,
         buffers,
         chains,
+        win64,
     };
     Ok(wrapper::code(&wrapper))
 }

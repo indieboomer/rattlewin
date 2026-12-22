@@ -30,13 +30,33 @@ use object::{Runtime, Symbol};
 use x64::{AluOp, Coding, Cond, Inst, Mem, Op, R10, R14, R15, RAX, RDI, RSI, RSP, Rm};
 use x64_asm::Item;
 
-pub fn rewrite(graph: &Graph, items: &[Item], size: u32, plan: &Plan, bases: &Bases) -> Vec<Line>
+pub fn rewrite(
+    graph: &Graph,
+    items: &[Item],
+    size: u32,
+    plan: &Plan,
+    bases: &Bases,
+    win64: bool,
+) -> Vec<Line>
     requires can_spell { Each (CanSpell graph.now) items.now }
     requires is_small { size < 2 ^ 31 × bases.now.base < 2 ^ 31 }
     requires is_short { length items.now < 2 ^ 30 }
     ensures { IsRewritten graph.now items.now size plan.now bases.now result }
 {
     let mut lines = Vec::with_capacity(items.len() + 8);
+
+    // The PE linker finds a Win64 frame by its prologue at the function's first byte, so the
+    // prologue comes before the stack check. The check then counts 8 bytes more than it needs.
+    let opening = if win64 { win64_prologue_items(items) } else { 0 };
+    if opening > 0 {
+        let (prologue, rest) = items.split_at(opening);
+        spell_all(&mut lines, graph, plan, bases, size.saturating_sub(8), 0, prologue);
+        if plan.is_checked {
+            check_stack(&mut lines, size);
+        }
+        spell_all(&mut lines, graph, plan, bases, size.saturating_sub(8), opening, rest);
+        return lines;
+    }
 
     let is_late = checks_late(items, size, plan);
     if plan.is_checked && !is_late {
@@ -51,6 +71,28 @@ pub fn rewrite(graph: &Graph, items: &[Item], size: u32, plan: &Plan, bases: &Ba
     }
     spell_all(&mut lines, graph, plan, bases, top, 1, rest);
     lines
+}
+
+/// 3 if the items open with `x64_layout`'s Win64 prologue, whose first line is `lea rsp,[rsp-8]`.
+fn win64_prologue_items(items: &[Item]) -> usize {
+    let Some(Item::Inst {
+        inst: Inst::Op {
+            op: Op::Lea {
+                dst,
+                src: Mem::Base { base, disp },
+                ..
+            },
+            ..
+        },
+    }) = items.first()
+    else {
+        return 0;
+    };
+    if dst.n == RSP.n && base.n == RSP.n && *disp == -8 && items.len() >= 3 {
+        3
+    } else {
+        0
+    }
 }
 
 /// Whether the check follows the first item, which has to be written.

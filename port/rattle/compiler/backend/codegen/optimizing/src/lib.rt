@@ -67,7 +67,7 @@ where
         return Err(Declined::CannotStart);
     }
 
-    let lowered = to_mid::lower(id, function, layouts, signatures);
+    let lowered = to_mid::lower(id, function, layouts, signatures, options.win64_frames);
     let Lowered {
         graph,
         wrapper,

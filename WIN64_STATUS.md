@@ -231,7 +231,7 @@ What remains in `hello_raw` is about 14 KB of table runtime: building and intern
 
 ## Audit of the optimizing (`-O3`) generator for Win64 (2026-12-22)
 
-This was a read-only review; nothing was changed. Paths are upstream, under `compiler/backend/codegen/optimizing/` unless another root is given. O3 makes no system calls, uses no `fs`/`gs`, needs no stack probes (the image commits its whole stack, `stack_commit = stack`), keeps `r14`/`r15` reserved, and calls runtime routines with SysV registers, as baseline does. What breaks:
+This was a read-only review; nothing was changed. Blockers 1–4 are fixed in the next section (option b). Paths are upstream, under `compiler/backend/codegen/optimizing/` unless another root is given. O3 makes no system calls, uses no `fs`/`gs`, needs no stack probes (the image commits its whole stack, `stack_commit = stack`), keeps `r14`/`r15` reserved, and calls runtime routines with SysV registers, as baseline does. What breaks:
 
 **Correctness blockers**
 1. **The flag is dropped.** `build/objects/src/lib.rt` returns through `optimize::compile` before `policy.win64_frames` is set (confirmed). Baseline fallbacks and thunks inside an O3 build would come out in the Linux form and get no `.pdata`. The flag must be threaded through `optimize.rt`, `build/src/steps.rt`, `build/lanes/src/pieces.rt`, `build/specializing/src/direct.rt`, the workers (`worker/src/lib.rt`, which are reused, so a setter is needed), and a new `passes/src/options.rt` option.
@@ -261,9 +261,52 @@ This was a read-only review; nothing was changed. Paths are upstream, under `com
 
 Rough total for O3 on Win64: about 1 week for correctness, plus 3–4 days for a size profile.
 
+## `-O3` on Win64 with a reserved `rbp` (2026-12-22)
+
+Option (b) from the audit, compiler `rattle-win64-52e38c23`. `rattle build -O3 --target x86_64-windows-nocrt` now compiles the program and its libraries whole (the libraries' `.rtb` bodies) and links the result with the PE linker and the Win64 runtime. Other steps (`object`, `check`) still refuse `-O3` for this target.
+
+**How the frame works**
+- A new option `win64_frames` (`passes/src/options.rt`) reaches the O3 passes, the workers (a setter, as they are reused), the baseline fallback inside an O3 build (`build/lanes`) and lowering. It is set on every build, so a reused worker never keeps an old value.
+- The register allocator spares `rbp` (`passes/src/back.rt`). Emit and layout plant no second base register.
+- A function with a frame opens with the baseline's 12 bytes, `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`. It closes with `mov rsp,rbp; pop rbp; ret`, or `… pop rbp; jmp` for a tail call (`x86/layout/src/frame.rt`). The saved `rbp` is the frame's highest word, so offsets and 16-byte alignment don't change. Leaves with no frame get no prologue and stay leaf functions for the unwinder.
+- Only the `prompt` plan is used: `rsp` stays put through the body, and nothing lives in the red zone (`emit/src/lib.rt`). Realigned frames (`lower`) are fine because `rbp` holds the caller's `rsp`.
+- The stack check comes after the prologue, because the linker looks for the prologue at the function's first byte, and it counts the 8 extra bytes (`emit/src/rewrite.rt`).
+- The shared-generic wrapper opens and closes the same frame (`lowering/src/shared/wrapper.rt`).
+- Both encoders write `mov rbp,rsp` as `48 8b ec`. So O3 functions start with the same bytes as baseline ones, and the linker gives them the shared `UNWIND_INFO` with no change. `tools/pe/pdata_cover.py` looked for `48 89 e5`, so it could never report a framed item without `.pdata`. It now accepts both encodings.
+- The path is `codegen::code_win64` (it stops where `executable_beside` would link an ELF), then `codegen::link_code_win64` (`codegen/src/linked.rt`, `program.rt`), then `steps::write_win64` in the CLI.
+
+**Results (Windows 10)**
+
+| program | `--baseline` | `-Oz` | `-O3` | `-O3` on Windows |
+| --- | ---: | ---: | ---: | --- |
+| `exit0` / `exit42` / `exit255` | 38912 | 1024 | 38400 | exit 0 / 42 / 255, PASS |
+| `hello` (`std::io`) | 139776 | 125952 | **47104** | exact bytes, PASS |
+| `hello_raw` | 41472 | 19968 | 38400 | exact bytes, PASS |
+| `generic` | 56320 | 50688 | 38400 | exit 77, PASS |
+| `frames` (new: 10 000-byte frame that calls out) | 40448 | 19456 | 39936 | exit 61, PASS (all profiles) |
+| `deep` (new: recursion through framed calls) | 39424 | 2048 | 38400 | 0x80000003 from the stack check, PASS (all profiles) |
+| `overflow` | 38912 | 1024 | 38400 | exit 0, correct: O3 turns the recursion into a loop, so this test does not reach the check at `-O3`. `deep` covers that. |
+| `compute` | 39936 | 18944 | 38912 | **0xC0000005: upstream O3 bug** |
+
+All `-O3` images pass `pecheck` and `pdata_cover` (each function with the prologue has its `.pdata` entry). `--baseline` and `-Oz` pass all 10 programs with the new compiler.
+
+`hello` drops to 47 KB because O3 specializes and inlines the generic heap and I/O code, which shrinks from ~88 KB to ~11 KB of code. The ~32 KB floor of the other `-O3` images is the table runtime: the O3 link does not prune (pruning comes with `-Oz` packing, which would break O3's 16-byte constant pools).
+
+**Upstream O3 bugs (Linux, upstream compiler and libraries, no Win64 code):**
+- `compute.rt`'s `wide`: the fill loop `buffer[i] = seed.wrapping_add(i as u8)` loses its exit and writes past the frame. Segfault.
+- `here[(n % 256) as usize] = n as u8` on a `[u8; 256]`: the `% 256` is dropped, so it stores to `[rsp+n]`. Segfault with `depth(10_000)`, where `--baseline` returns 8.
+
+Both involve narrowing to `u8`. They are not ours to fix here. `tests/win64/frames.rt` covers the large frame without hitting them.
+
+**Not covered yet:** the startup thunk (`sub rsp,0x28`, then calls) and the table runtime have no unwind data, as before. Unwinding through them only matters for a handler, and we have none.
+
 ## Next steps
 
-1. B02: remove the rest of the table runtime (~14 KB in `hello_raw`). Two ways: (a) specialize baseline generics under `-Oz`, or (c) O3 on Win64, following the audit above (about 1 week for correctness, then a size profile).
-2. Prove a load away from the preferred base on Windows for an image with relocations.
-3. The table runtime's frames below `rsp` and its missing unwind data (see the audit): document it as a known limit, or give the runtime frames.
-4. B03–B05 (GUI, WGL).
+1. An `-Oz` profile on top of O3, to bring every image down toward `hello`'s 47 KB and below:
+   - prune unreachable items with 16-byte alignment for code with a constant pool;
+   - turn off `unrolls`, `vectorizes` and `doubles`;
+   - lower the inlining and block-copying budgets.
+2. Report the two upstream O3 miscompiles (above).
+3. Prove a load away from the preferred base on Windows for an image with relocations.
+4. The table runtime's frames below `rsp` and its missing unwind data (see the audit): document it as a known limit, or give the runtime frames.
+5. B03–B05 (GUI, WGL).

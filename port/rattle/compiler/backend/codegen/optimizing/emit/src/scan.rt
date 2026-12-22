@@ -50,9 +50,18 @@ fn has_code(graph: &Graph, id: FnId) -> bool
     }
 }
 
-fn item_is_ordinary(graph: &Graph, item: &Item, written: &mut Locs) -> bool
+fn item_is_ordinary(graph: &Graph, item: &Item, win64: bool, written: &mut Locs) -> bool
     ensures { IsTrue result → SparesReserved item.now × CallsOut graph.now item.now }
 {
+    // A Win64 frame's epilogue pops the caller's `rbp`.
+    if let Item::Inst {
+        inst: Inst::Pop { dst },
+    } = item
+    {
+        if win64 && dst.n == 5 {
+            return true;
+        }
+    }
     match item {
         Item::Inst {
             inst: Inst::Op { op, .. },
@@ -68,12 +77,12 @@ fn item_is_ordinary(graph: &Graph, item: &Item, written: &mut Locs) -> bool
     }
 }
 
-pub fn is_ordinary(graph: &Graph, items: &[Item]) -> bool
+pub fn is_ordinary(graph: &Graph, items: &[Item], win64: bool) -> bool
     ensures { IsTrue result → Each SparesReserved items.now × Each (CallsOut graph.now) items.now }
 {
     let mut written = Locs::new();
     for item in items {
-        if !item_is_ordinary(graph, item, &mut written) {
+        if !item_is_ordinary(graph, item, win64, &mut written) {
             return false;
         }
     }

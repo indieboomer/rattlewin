@@ -1,0 +1,25 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Running out of stack in functions with frames: O3 cannot turn this recursion into a loop, as
+//! it does with `overflow.rt`, so each call opens a Win64 frame. The stack check ends the process
+//! through `Runtime::Overflow`, with STATUS_BREAKPOINT (0x80000003). `depth(1_000)` first proves
+//! the frames come back (it must sum to 500_500).
+
+fn touch(here: &mut [u64; 32], n: u64) {
+    here[0] = n;
+    here[31] = n;
+}
+
+fn depth(n: u64) -> u64 {
+    let mut here = [0u64; 32];
+    touch(&mut here, n);
+    if n == 0 { here[0] } else { depth(n - 1) + here[31] }
+}
+
+fn main() -> u8 {
+    if depth(1_000) != 500_500 {
+        return 1;
+    }
+    if depth(1_000_000_000) == 0 { 2 } else { 3 }
+}

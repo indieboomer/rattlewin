@@ -21,7 +21,7 @@ use machine::{Reg, Size, Vreg, Width};
 use support::run;
 use wide_low::INSTS;
 use wide_x64_low::{FIRST_VIRTUAL, Func, Inst};
-use x64::{AluOp, Imm, Long, Mem, Op, RAX, RSP, Rm};
+use x64::{AluOp, Imm, Long, Mem, Op, RAX, RBP, RSP, Rm};
 use x64_asm::{Code, Item};
 
 /// Distances from `rsp` as it is in the body.
@@ -35,6 +35,10 @@ pub struct Frame {
     pub top: u32,
     /// The function lowers `rsp` to a multiple of 64 first, and `top` holds `rsp` as it came.
     pub lowered: bool,
+    /// A Win64 frame, which opens with `win64_prologue` and keeps the caller's `rbp` in the word
+    /// below the return address. `rbp` points at that word for the whole body, so the unwinder
+    /// finds the frame wherever `rsp` is. A frame with no words (`top` 0) has no prologue.
+    pub win64: bool,
 }
 
 #[derive(Drop)]
@@ -165,7 +169,7 @@ fn vectors_at(f: &Func, below: u64, lowered: bool) -> u64
 
 /// In a lowered frame the area and the vector cells start at multiples of 64, so the frame above
 /// the outgoing words is whole lines of the cache.
-pub fn fit(f: &Func, incoming: u32) -> Fitted
+pub fn fit(f: &Func, incoming: u32, win64: bool) -> Fitted
     requires { Sized f.now × (32 ≤ f.now.nregs) × (32 ≤ f.now.nxmms) }
     ensures { FitOf f.now incoming result }
 {
@@ -174,7 +178,13 @@ pub fn fit(f: &Func, incoming: u32) -> Fitted
     let lowered = lowers(f, span, incoming);
     let vectors = vectors_at(f, below, lowered);
     let cells = (vectors + span as u64 * (f.nxmms - FIRST_VIRTUAL) as u64 + 7) / 8 * 8;
-    let mut top = aligned_top(f, cells + 8 * (f.nregs - FIRST_VIRTUAL) as u64);
+    let words = cells + 8 * (f.nregs - FIRST_VIRTUAL) as u64;
+    let mut top = aligned_top(f, words);
+    // A Win64 frame keeps the caller's `rbp` in its highest word. A lowered one keeps it above the
+    // lowered part, where `rsp` came, so its `top` is as before.
+    if win64 && top > 0 && !lowered {
+        top = aligned_top(f, words + 8);
+    }
     if lowered {
         top = (top + 8 - below + 63) / 64 * 64 + below - 8;
     }
@@ -188,6 +198,7 @@ pub fn fit(f: &Func, incoming: u32) -> Fitted
             cells: cells as u32,
             top: top as u32,
             lowered,
+            win64,
         },
     }
 }
@@ -230,11 +241,19 @@ impl Frame {
         requires { self.top < 2 ^ 31 }
         ensures { result ≡ self.top + 8 + cond self.lowered 64 0 }
     {
-        if self.lowered {
+        // A lowered Win64 frame lowers from below the saved `rbp`.
+        if self.lowered && self.win64 {
+            self.top + 80
+        } else if self.lowered {
             self.top + 72
         } else {
             self.top + 8
         }
+    }
+
+    /// Whether the frame opens with the Win64 prologue.
+    pub fn opens(self) -> bool {
+        self.win64 && (self.top > 0 || self.lowered)
     }
 
     /// Nothing touches the frame's pages in order, since the frame is compared with the stack's limit.
@@ -242,6 +261,16 @@ impl Frame {
         requires { Room out.old × (out.old.nitems ≡ 0) × (self.top < 2 ^ 31) }
         ensures { Entered out.old out.new self.lowered self.top × Room out.new }
     {
+        if self.opens() {
+            win64_prologue(out);
+            if self.lowered {
+                lower(out);
+                move_rsp(out, AluOp::Sub, self.top);
+            } else {
+                move_rsp(out, AluOp::Sub, self.top - 8);
+            }
+            return;
+        }
         if self.lowered {
             lower(out);
         }
@@ -264,6 +293,11 @@ impl Frame {
         ensures { Unmakes out.old out.new self.lowered self.top × Room out.new }
     {
         self.clear_upper(out);
+        if self.opens() {
+            win64_epilogue(out);
+            emit::push_inst(out, x64::Inst::Ret);
+            return;
+        }
         if self.lowered {
             let op = Op::Mov {
                 s: Size::S64,
@@ -283,9 +317,49 @@ impl Frame {
         ensures { Hands out.old out.new self.top callee × Room out.new }
     {
         self.clear_upper(out);
-        move_rsp(out, AluOp::Add, self.top);
+        if self.opens() {
+            win64_epilogue(out);
+        } else {
+            move_rsp(out, AluOp::Add, self.top);
+        }
         emit::push(out, Item::Tail { callee });
     }
+}
+
+/// `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`: the baseline generator's Win64 prologue, which
+/// the PE linker recognizes by its bytes and describes with one shared `UNWIND_INFO`. It writes
+/// nothing below `rsp`.
+fn win64_prologue(out: &mut Code) {
+    let op = Op::Lea {
+        s: Size::S64,
+        dst: RSP,
+        src: Mem::Base { base: RSP, disp: -8 },
+    };
+    push_op(out, op);
+    let op = Op::Store {
+        w: Width::W64,
+        dst: at(0),
+        src: RBP,
+    };
+    push_op(out, op);
+    let op = Op::Mov {
+        s: Size::S64,
+        dst: RBP,
+        src: Rm::Reg { reg: RSP },
+    };
+    push_op(out, op);
+}
+
+/// `mov rsp,rbp; pop rbp`, wherever `rsp` was. The unwinder takes `pop rbp; ret` for an epilogue,
+/// and before it the frame pointer still describes the frame.
+fn win64_epilogue(out: &mut Code) {
+    let op = Op::Mov {
+        s: Size::S64,
+        dst: RSP,
+        src: Rm::Reg { reg: RBP },
+    };
+    push_op(out, op);
+    emit::push_inst(out, x64::Inst::Pop { dst: RBP });
 }
 
 pub fn outgoing(nth: u32) -> Mem

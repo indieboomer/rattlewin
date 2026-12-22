@@ -22,8 +22,61 @@ use base::{ItemId, Name};
 use limits::{CompilationConfig, FUNCTIONS_PER_LINK_BATCH};
 use object::{Batch, Declaration, Definition, Object, Symbol};
 use pool::Pool;
-use runtime::{Calls, RuntimeConfig};
+use runtime::{Calls, Fills, RuntimeConfig};
 use std::collections::HashSet;
+
+/// A whole program's code for Win64, before the runtime: `crate::link_code_win64` adds the
+/// Win64 runtime and links it into a PE image.
+#[derive(Drop)]
+pub struct Win64Code {
+    pub(crate) object: Object,
+    /// What the runtime calls: `main`, or the thunk that first starts the copies.
+    pub(crate) entry: Declaration,
+    pub(crate) calls: Calls,
+    pub(crate) fills: Fills,
+}
+
+/// As `executable_beside` does, up to the runtime: the same checks, entry and copies. No theorem
+/// covers what follows.
+pub fn code_win64(
+    pieces: Vec<Piece>,
+    crates: &[crate::Unit],
+    copies: &[crate::Named<mir::PackedFunction>],
+    more: Vec<Definition>,
+    main: ItemId,
+    limits: CompilationConfig,
+    pool: &Pool,
+) -> Result<(Win64Code, Unlinked), BuildError> {
+    let (origins, joined) = join_whole(pieces, limits)?;
+    let declared = entry_point(origins.as_slice(), main)?;
+    let sides = crate::compare::at_once::covered(crates, main, origins.as_slice(), pool)?;
+    used::check(&sides, copies)?;
+    let later = declared_later(origins.as_slice(), crates, &joined);
+    let (entry, definitions, first) = match crate::copies::start(
+        &sides, copies, &later, &declared, limits, joined,
+    ) {
+        Ok(started) => started,
+        Err(refusal) => return Err(BuildError::refused(declared.name(), refusal)),
+    };
+
+    let mut batches = Vec::new();
+    add_in_batches(definitions, &mut batches);
+    add_in_batches(more, &mut batches);
+    let calls = system_calls::in_origins(origins.as_slice(), pool);
+    let declared = declared.with_symbol(entry);
+    let unlinked = Unlinked::of(&batches, &declared, &first);
+    let objects = vec![Object::from_batches(batches, Vec::new())];
+    let (fills, _) = fills::of_statics(objects.as_slice(), first)?;
+    let mut objects = objects;
+    let object = objects.pop().ok_or(BuildError::NoMain)?;
+    let code = Win64Code {
+        object,
+        entry: declared,
+        calls,
+        fills,
+    };
+    Ok((code, unlinked))
+}
 
 /// Fails unless the pieces were compiled with these limits. This doesn't check that they fit together,
 /// which [`crate::executable_for`] does.

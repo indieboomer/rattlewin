@@ -13,6 +13,9 @@ pub struct Options {
     pub splits_live_ranges: bool,
     /// Writes the common last lines of blocks once.
     pub shares_tails: bool,
+    /// Frames for Win64: `rbp` is kept for the frame pointer, every frame opens with the prologue
+    /// that the PE linker describes, and nothing lies below `rsp`.
+    pub win64_frames: bool,
 }
 
 impl Options {
@@ -24,6 +27,7 @@ impl Options {
             doubles: true,
             splits_live_ranges: true,
             shares_tails: true,
+            win64_frames: false,
         }
     }
 }

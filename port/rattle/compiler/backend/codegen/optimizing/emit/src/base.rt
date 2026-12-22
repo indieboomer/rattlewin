@@ -380,6 +380,15 @@ fn search(graph: &Graph, items: &[Item], labels: usize) -> Option<Bases>
     None
 }
 
+/// No base, as for a Win64 frame, whose `rbp` is its frame pointer.
+pub fn none() -> Bases {
+    Bases {
+        base: 0,
+        items: Vec::new(),
+        labels: Vec::new(),
+    }
+}
+
 pub fn choose(graph: &Graph, items: &[Item], labels: usize, refused: &mut Refused) -> Bases
     requires { length items.now < 2 ^ 30 }
     ensures { AreBases graph.now items.now result }

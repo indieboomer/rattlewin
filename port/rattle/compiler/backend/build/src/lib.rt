@@ -72,6 +72,9 @@ pub struct Built {
     pub fallbacks: Vec<Fallback>,
     /// The tries that failed before this one.
     pub retries: Vec<Retry>,
+    /// A Win64 build's code, which the caller links with `codegen::link_code_win64`. Then
+    /// `bytes` is empty.
+    pub win64: Option<codegen::Win64Code>,
 }
 
 /// A try at the whole build that failed, so that another was made.

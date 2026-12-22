@@ -42,7 +42,12 @@ pub fn write_executable(
         runtime: arguments.runtime(),
     };
     let message = match proved::build(arguments, program, config::of(arguments), pool) {
-        Ok(built) => return disk::write_executable(arguments.output, &built.bytes),
+        Ok(mut built) => {
+            if let Some(code) = built.win64.take() {
+                return steps::write_win64(arguments, code);
+            }
+            return disk::write_executable(arguments.output, &built.bytes);
+        }
         Err(message) => message,
     };
 

@@ -78,6 +78,9 @@ pub struct Wrapper {
     /// These two say where the descriptor has each type.
     pub buffers: Vec<i32>,
     pub chains: Vec<Offsets>,
+    /// Opens and closes the frame as the baseline generator's Win64 frames do, so that the PE
+    /// linker describes it, and nothing is read or written below `rsp`. `rbp` ends the same.
+    pub win64: bool,
 }
 
 fn at(base: Register, offset: i32) -> Address
@@ -273,7 +276,11 @@ fn assemble(it: &Wrapper, padding: usize) -> Code
 
     asm.emit(Mov(R10, Reg(Rbp)));
     asm.jump(Call, to_body);
-    close_frame(&mut asm);
+    if it.win64 {
+        close_win64_frame(&mut asm);
+    } else {
+        close_frame(&mut asm);
+    }
     asm.emit(Ret);
 
     pad(&mut asm, padding);
@@ -324,6 +331,13 @@ fn close_frame(asm: &mut Assembler)
     asm.emit(Mov(Rbp, Mem(at(Rbp, 0))));
 }
 
+/// `mov rsp,rbp; mov rbp,[rsp]; lea rsp,[rsp+8]`, as the baseline's Win64 `leave`.
+fn close_win64_frame(asm: &mut Assembler) {
+    asm.emit(Mov(Rsp, Reg(Rbp)));
+    asm.emit(Mov(Rbp, Mem(at(Rsp, 0))));
+    asm.emit(Lea(Rsp, at(Rsp, 8)));
+}
+
 fn list_size(it: &Wrapper) -> u32
     requires { IsSmall it.now }
     ensures value { result ≡ spec.list_size (wrapper_of it.now) }
@@ -337,8 +351,16 @@ fn open_list(asm: &mut Assembler, it: &Wrapper)
     ensures appends { Appends asm.old asm.new (spec.OpenList (wrapper_of it.now)) }
     ensures settles { SettlesWithin asm.old asm.new 256 }
 {
-    asm.emit(Store(Bits64, at(Rsp, -8), Rbp));
-    asm.emit(Lea(Rbp, at(Rsp, -8)));
+    if it.win64 {
+        // `lea rsp,[rsp-8]; mov [rsp],rbp; mov rbp,rsp`: the same `rbp`, and the PE linker's
+        // prologue.
+        asm.emit(Lea(Rsp, at(Rsp, -8)));
+        asm.emit(Store(Bits64, at(Rsp, 0), Rbp));
+        asm.emit(Mov(Rbp, Reg(Rsp)));
+    } else {
+        asm.emit(Store(Bits64, at(Rsp, -8), Rbp));
+        asm.emit(Lea(Rbp, at(Rsp, -8)));
+    }
     asm.emit(Lea(Rax, in_list(list_size(it))));
     lower_stack(asm, Rax);
 }

@@ -357,7 +357,7 @@ pub fn wanted(selected: &Func) -> Option<Reg> {
 }
 
 /// Adds the lines that set the base, if `wanted` gave one.
-pub fn plant(f: &mut Func, sigs: &Signatures, base: Option<Reg>, s: &mut Scratch)
+pub fn plant(f: &mut Func, sigs: &Signatures, base: Option<Reg>, win64: bool, s: &mut Scratch)
     requires { Sized f.old }
     ensures { Sized f.new }
 {
@@ -368,7 +368,7 @@ pub fn plant(f: &mut Func, sigs: &Signatures, base: Option<Reg>, s: &mut Scratch
         return;
     }
     let incoming = ids_func::stack_words(sigs, sigs.of[f.id.id as usize].params);
-    let Fitted::Frame { frame } = frame::fit(f, incoming) else {
+    let Fitted::Frame { frame } = frame::fit(f, incoming, win64) else {
         return;
     };
     let words = (frame.top as usize / 8).min(WORDS);

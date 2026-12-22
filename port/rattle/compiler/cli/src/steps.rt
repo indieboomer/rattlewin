@@ -244,6 +244,20 @@ fn link_win64(arguments: &Arguments<'_>, needed: Vec<Object>, pool: &Pool) -> Re
     disk::write_executable(arguments.output, &linked.image)
 }
 
+/// Links what O3 compiled of a whole program, and writes it as `link_win64` does.
+#[unconfined]
+pub fn write_win64(arguments: &Arguments<'_>, code: codegen::Win64Code) -> Result<(), String> {
+    let (limits, config) = (arguments.limits, arguments.runtime());
+    let stack = arguments.win64_stack();
+    let linked = match codegen::link_code_win64(code, limits, config, stack, arguments.is_for_size) {
+        Ok(linked) => linked,
+        Err(codegen::Win64Error::Build(error)) => return Err(link_error(arguments, &error)),
+        Err(codegen::Win64Error::Pe(error)) => return Err(pe_error(arguments, &error)),
+    };
+    disk::write(&format!("{}.map", arguments.output), linked.map.as_bytes())?;
+    disk::write_executable(arguments.output, &linked.image)
+}
+
 pub fn pe_error(arguments: &Arguments<'_>, error: &pe::Error) -> String {
     use pe::Error;
 

@@ -399,11 +399,41 @@ pub fn link_program_win64(
         Ok(fills) => fills,
         Err(error) => return Err(Win64Error::Build(error)),
     };
-    let reserve = tables::stack_reserve();
     // A system call that the runtime has no routine for stays undefined, and the link names it.
     let calls = system_calls::in_objects(&objects, pool);
     let main = declare_main(main_crate);
-    objects.push(runtime::win64::object(main, &calls, &fills, config, stack, reserve));
+    link_win64(objects, main, &calls, &fills, limits, config, stack, for_size)
+}
+
+/// Links a whole program that O3 compiled, as `link_program_win64` links crates' objects.
+pub fn link_code_win64(
+    code: crate::linked::Win64Code,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    stack: u64,
+    for_size: bool,
+) -> Result<pe::Linked, Win64Error> {
+    let crate::linked::Win64Code {
+        object,
+        entry,
+        calls,
+        fills,
+    } = code;
+    link_win64(vec![object], entry, &calls, &fills, limits, config, stack, for_size)
+}
+
+fn link_win64(
+    mut objects: Vec<Object>,
+    main: Declaration,
+    calls: &Calls,
+    fills: &Fills,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    stack: u64,
+    for_size: bool,
+) -> Result<pe::Linked, Win64Error> {
+    let reserve = tables::stack_reserve();
+    objects.push(runtime::win64::object(main, calls, fills, config, stack, reserve));
     objects.push(tables::object(limits));
     objects.push(byte_routines());
 
@@ -411,7 +441,7 @@ pub fn link_program_win64(
         subsystem: pe::Subsystem::Console,
         stack_reserve: stack,
         stack_commit: stack,
-        unwind: runtime::win64::unwind(&calls),
+        unwind: runtime::win64::unwind(calls),
         frames: Some(win64_frames()),
         prunes: for_size,
     };

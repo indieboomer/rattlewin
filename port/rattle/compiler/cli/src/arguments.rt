@@ -515,8 +515,11 @@ impl<'a> Arguments<'a> {
                 "error: only `build` and `object` take `--target x86_64-windows-nocrt` for now",
             ));
         }
-        if !matches!(self.level, Some(Level::Baseline)) {
-            return Err(String::from("error: `--target x86_64-windows-nocrt` needs `--baseline` or `-Oz`"));
+        let is_o3_build = matches!(self.level, Some(Level::O3)) && matches!(self.step, Step::Build);
+        if !matches!(self.level, Some(Level::Baseline)) && !is_o3_build {
+            return Err(String::from(
+                "error: `--target x86_64-windows-nocrt` needs `--baseline` or `-Oz`, or `-O3` with `build`",
+            ));
         }
         if self.image.is_some() {
             return Err(String::from(

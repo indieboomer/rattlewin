@@ -39,6 +39,7 @@ where
     )?;
 
     Ok(Built {
+        win64: None,
         bytes: built.bytes,
         unlinked: built.unlinked,
         offered: 0,

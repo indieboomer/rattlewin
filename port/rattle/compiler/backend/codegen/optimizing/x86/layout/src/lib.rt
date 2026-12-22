@@ -68,7 +68,8 @@ fn refused(why: Refusal) -> Outcome
     Outcome::Refused { why, detail: 0 }
 }
 
-pub fn lay_out(f: &Func, sigs: &Signatures, out: &mut Code, s: &mut Scratch) -> Outcome
+/// With `win64`, frames are Win64 frames (`frame::Frame.win64`).
+pub fn lay_out(f: &Func, sigs: &Signatures, win64: bool, out: &mut Code, s: &mut Scratch) -> Outcome
     requires { Sized f.now × (length out.old.items ≡ ITEMS) × (length s.old.tables ≡ BLOCKS) }
     ensures capacity { (length out.new.items ≡ ITEMS) × (length s.new.tables ≡ BLOCKS) }
     ensures small_if_ok { result ≡ Outcome.Ok → out.new.frame < 2 ^ 31 }
@@ -86,7 +87,7 @@ pub fn lay_out(f: &Func, sigs: &Signatures, out: &mut Code, s: &mut Scratch) -> 
         return refused(Refusal::SearchRefused);
     }
     let incoming = ids_func::stack_words(sigs, sigs.of[f.id.id as usize].params);
-    let Fitted::Frame { frame } = frame::fit(f, incoming) else {
+    let Fitted::Frame { frame } = frame::fit(f, incoming, win64) else {
         return refused(Refusal::FrameTooLarge);
     };
     write(f, sigs, frame, out, s);
