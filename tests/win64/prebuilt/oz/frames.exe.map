@@ -1,0 +1,8 @@
+00001000        0 .text         frames::main [thunk]
+00001000       85 .text         frames::main [function]
+00001060        0 .text         frames::wide [thunk]
+00001060      469 .text         frames::wide [function]
+00001240      125 .text         _start [runtime]
+000012c0        3 .text         _overflow [runtime]
+00002000 268435584 .data(zeros)  _settings [runtime]
+import KERNEL32.dll!ExitProcess

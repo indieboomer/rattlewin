@@ -1,14 +1,16 @@
 # Rattle Win64 — status
 
-Last updated 2026-12-21. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md).
+Last updated 2026-12-22. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md). Summary and results: [README.md](README.md). This file is the working log, oldest first; early sections describe plans that later sections carried out.
 
 | Milestone | State |
 | --- | --- |
 | Build host + upstream bootstrap | **Done**: 4:20:57 wall, 7.3 GB peak RSS, stages 4 = 5, `build/rattle` sha256 `f33002fb…47e0` |
 | M0 — standalone loader test | **Done, verified on Windows 10 x64** |
 | M1 — real Rattle `main` → PE32+ | **Done, verified on Windows 10 x64**: exit0/42/255, compute → 56, overflow → 0x80000003 |
-| M2 — stdout, data, pages | **`hello.rt` verified on Windows 10 x64**: exact bytes `Rattle Win64\r\n` to a pipe and to the console, exit 0. Pages via `VirtualAlloc`/`VirtualFree`; thread locals as the one thread's zeroed data |
-| `-Oz`, benchmarks B01–B05 | **`-Oz` step 1 (linker) done**: B01 = **1024 B, ties C_min**; B02 = 34816 B (`hello_raw`) / 125952 B (`hello`, `std::io`) vs C_min 1024 B. B03–B05 not started |
+| M2 — stdout, data, pages | **Done, verified on Windows 10 x64**: exact bytes `Rattle Win64\r\n` to a pipe and to the console |
+| `-O3` on Win64 | **Done**: all tests but `compute` (upstream O3 miscompile) |
+| `-Oz` | **Done**: O3 tuned for size with a pruned link. B01 = **1024 B, ties C_min**; B02 = 1536 B vs C_min 1024 B |
+| Benchmarks | Speed, porting and other-compiler comparisons done ([bench/](bench/)). B03–B05 not started |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
 
@@ -339,7 +341,7 @@ The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 
    - Blocked: memchr (`core::arch`), smallvec and arrayvec (raw pointers to slices).
    - Compiler `rattle-win64-e5bb344f` adds the `report` routine, so code that can panic links on Win64.
 3. B02 to 1024 B: let system-call routines on Win64 declare what they destroy, so `_write` saves nothing. Also look at `_start`.
-4. Report the two upstream O3 miscompiles (above).
+4. Report the two upstream O3 miscompiles: minimal reproducers and issue text are in [docs/upstream-bugs/](docs/upstream-bugs/README.md). Filing them is up to the owner.
 5. Prove a load away from the preferred base on Windows for an image with relocations.
 6. The table runtime's frames below `rsp` and its missing unwind data (see the audit). This matters less now, since `-Oz` links no table runtime in any test.
 7. B03–B05 (GUI, WGL).

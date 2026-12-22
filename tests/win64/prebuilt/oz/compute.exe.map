@@ -1,0 +1,12 @@
+00001000        0 .text         compute::main [thunk]
+00001000      103 .text         compute::main [function]
+00001070        0 .text         compute::fib [thunk]
+00001070       92 .text         compute::fib [function]
+000010d0        0 .text         compute::wide [thunk]
+000010d0      450 .text         compute::wide [function]
+000012a0        0 .text         compute::depth [thunk]
+000012a0       19 .text         compute::depth [function]
+000012c0      125 .text         _start [runtime]
+00001340        3 .text         _overflow [runtime]
+00002000 268435584 .data(zeros)  _settings [runtime]
+import KERNEL32.dll!ExitProcess

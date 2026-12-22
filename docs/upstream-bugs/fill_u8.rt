@@ -1,0 +1,16 @@
+// O3 miscompile: the fill loop loses its exit. Expected exit 7; --baseline gives 7.
+use core::hint::black_box;
+
+fn wide(seed: u8) -> u8 {
+    let mut buffer = [0u8; 10_000];
+    let mut i = 0;
+    while i < buffer.len() {
+        buffer[i] = seed.wrapping_add(i as u8);
+        i += 1;
+    }
+    buffer[black_box(256)]
+}
+
+fn main() -> u8 {
+    wide(black_box(7))
+}

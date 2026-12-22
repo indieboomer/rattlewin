@@ -1,0 +1,21 @@
+name: win64-check
+
+# Runs the prebuilt Win64 test images on a clean Windows machine: exit codes, exact hello output,
+# PE structure, unwind coverage and the -Oz size limits. Building the compiler needs about 16 GB
+# of RAM and a 24-minute bootstrap, so CI checks the committed images instead (see
+# tests/win64/prebuilt/README.md for how they were built).
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check prebuilt images
+        shell: pwsh
+        run: powershell -NoProfile -File tests/win64/check.ps1 -Root tests/win64/prebuilt

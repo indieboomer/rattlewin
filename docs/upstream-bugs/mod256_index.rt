@@ -1,0 +1,14 @@
+// O3 miscompile: `% 256` is dropped from the index. Expected exit 16 (= 10_000 as u8);
+// --baseline gives 16.
+use core::hint::black_box;
+
+fn store(n: u32, here: &mut [u8; 256]) {
+    here[(n % 256) as usize] = n as u8;
+}
+
+fn main() -> u8 {
+    let mut here = [0u8; 256];
+    let n = black_box(10_000u32);
+    store(n, &mut here);
+    here[(n % 256) as usize]
+}

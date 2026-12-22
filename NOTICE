@@ -1,0 +1,11 @@
+Rattle Win64
+Copyright 2026 the Rattle Win64 contributors
+
+This product includes software from Rattle (https://github.com/anthropics/rattle),
+Copyright 2026 Anthropic PBC, licensed under the Apache License 2.0.
+It was developed at Anthropic PBC. Its own notices are in its NOTICE files.
+
+The files under port/rattle/ are copies of Rattle files, changed for the Windows x64
+target, or new files added to Rattle's tree. port/rattle/CHANGES.md lists which.
+
+This project is independent of Anthropic PBC.
