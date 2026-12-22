@@ -11,6 +11,12 @@
 //! `bool`, `char`, pointers and small `#[repr(C)]` structs, each in one word, as Windows passes
 //! them. A slice is two of them. Anything larger is refused, so pass a pointer to it.
 //!
+//! An import of at most four arguments, each in a register on both sides, gets a short adapter:
+//! it moves the arguments to Windows' registers, loads the address of its IAT slot into `r11`,
+//! and jumps to a routine that all such imports share (one for each way of extending a narrow
+//! result). That routine opens the frame, checks the stack, calls through the slot, extends the
+//! result and returns to Rattle. The short adapter keeps `rsp` where it is and has no frame.
+//!
 //! Each adapter opens its frame as Rattle code does on Win64, so the linker gives it the same
 //! unwind data, and keeps nothing below `rsp`. Windows keeps `rbx`, `rbp`, `rdi`, `rsi`,
 //! `r12`-`r15` and `xmm6`-`xmm15`, which covers what Rattle code keeps. So an import's adapter
@@ -24,12 +30,12 @@ use assembler::Instruction::{
     Alu, CallIndirect, FromXmm, Lea, Mov, Ret, SignExtend, Store, ToXmm, ZeroExtend,
 };
 use assembler::Register::{R8, R9, R11, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
-use assembler::RelativeOp::{Call, JumpIf, LoadAddress};
+use assembler::RelativeOp::{Call, Jump, JumpIf, LoadAddress};
 use assembler::Source::{Imm, Mem, Reg};
 use assembler::Width::{Bits8, Bits16, Bits32, Bits64};
 use assembler::{Address, Assembler, Condition, Precision, Register, Xmm};
 use base::ItemId;
-use object::{Code, Runtime, Symbol};
+use object::{Code, Runtime, Symbol, foreign_id};
 
 /// The space that a caller leaves below a callee's stack arguments.
 const SHADOW_BYTES: u64 = 32;
@@ -49,15 +55,104 @@ const ENTRY_KEPT: [Register; 5] = [Rbx, Rdi, Rsi, R14, R15];
 /// `xmm6`-`xmm15`, which Windows wants kept whole.
 const ENTRY_KEPT_XMM: u8 = 10;
 
+/// The short adapter of an import, if its arguments allow one, and the name of the shared routine
+/// that it jumps to (`shared_call` makes it).
+pub fn short_call(plan: &Plan, slot: ItemId) -> Option<(Code, String)> {
+    let pieces = pieces(plan)?;
+    let result = result(plan)?;
+    if pieces.len() > 4 {
+        return None;
+    }
+    // Moves from our registers to Windows': words as a parallel move, floats by position.
+    let mut words: Vec<(Register, Register)> = Vec::new();
+    let mut floats: Vec<(u8, u8)> = Vec::new();
+    for position in 0..pieces.len() {
+        match pieces[position].ours {
+            Slot::Word(index) if (index as usize) < OUR_WORDS.len() => {
+                let (to, from) = (WINDOWS_WORDS[position], OUR_WORDS[index as usize]);
+                if to as u8 != from as u8 {
+                    words.push((to, from));
+                }
+            }
+            Slot::Float(index) if index < 8 => {
+                if index != position as u8 {
+                    floats.push((position as u8, index));
+                }
+            }
+            _ => return None,
+        }
+    }
+    let mut asm = Assembler::new();
+    move_words(&mut asm, words);
+    move_floats(&mut asm, floats);
+    let name = shared_name(result);
+    asm.refer(LoadAddress(R11), Symbol::Static(slot));
+    asm.refer(Jump, Symbol::Function(foreign_id(name.as_str())));
+    Some((asm.finish().ok()?, name))
+}
+
+/// The shared routine's name for a result: one routine for each way of extending it.
+fn shared_name(result: Option<Value>) -> String {
+    let mut name = String::from(PLAIN_CALL);
+    if let Some(value) = result
+        && !value.is_float
+    {
+        if value.is_bool {
+            name.push_str("::bool");
+        } else if value.size < 8 {
+            name.push_str(if value.is_signed { "::i" } else { "::u" });
+            name.push_str(match value.size {
+                1 => "8",
+                2 => "16",
+                _ => "32",
+            });
+        }
+    }
+    name
+}
+
+/// The routine that short adapters jump to, with Windows' arguments in place and the address of
+/// the IAT slot in `r11`. For a narrow result it calls the plain one ("win64::call"), extends the
+/// result and returns: it moves `rsp` only by that call, so it needs no unwind data.
+pub fn shared_call(result: Option<Value>) -> Option<Code> {
+    let mut asm = Assembler::new();
+    if let Some(value) = result
+        && !value.is_float
+        && (value.is_bool || value.size < 8)
+    {
+        asm.refer(Call, Symbol::Function(foreign_id(PLAIN_CALL)));
+        extend(&mut asm, Rax, value);
+        asm.emit(Ret);
+        return asm.finish().ok();
+    }
+    open_frame(&mut asm);
+    asm.emit(Lea(Rax, at(Rsp, -(SHADOW_BYTES as i32))));
+    asm.emit(Alu(And, Rax, Imm(-16)));
+    asm.emit(Alu(Cmp, Rax, Reg(R15)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+    asm.emit(Mov(Rsp, Reg(Rax)));
+    asm.emit(Mov(R11, Mem(at(R11, 0))));
+    asm.emit(CallIndirect(R11));
+    close_frame(&mut asm);
+    asm.finish().ok()
+}
+
+/// The shared routine for results that need no extending, which the others call.
+pub const PLAIN_CALL: &str = "win64::call";
+
+/// The result of a plan, for `shared_call`.
+pub fn result_of(plan: &Plan) -> Option<Option<Value>> {
+    result(plan)
+}
+
 /// Rattle calls this, and it calls the function in an IAT slot, or else its own first argument.
+/// Arguments past the fourth go to the stack first, while every register still holds ours; then
+/// the first four move to Windows' registers.
 pub fn call(plan: &Plan, slot: Option<ItemId>) -> Option<Code> {
     let pieces = pieces(plan)?;
     let result = result(plan)?;
     let count = pieces.len() as u64;
-    let outgoing = SHADOW_BYTES + 8 * count.saturating_sub(4);
-    // Our argument words and floats, saved, so that filling Windows' registers clobbers nothing.
-    let saved = outgoing;
-    let frame = aligned(saved + 8 * (OUR_WORDS.len() + OUR_FLOATS) as u64);
+    let frame = aligned(SHADOW_BYTES + 8 * count.saturating_sub(4));
     if frame > i32::MAX as u64 / 2 {
         return None;
     }
@@ -70,48 +165,55 @@ pub fn call(plan: &Plan, slot: Option<ItemId>) -> Option<Code> {
     asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
     asm.emit(Mov(Rsp, Reg(Rax)));
 
-    // Only the registers that carry an argument, and `rdi` when it holds the pointer to call.
-    let (mut words, mut floats) = ([slot.is_none(), false, false, false, false, false], [false; OUR_FLOATS]);
-    for piece in &pieces {
-        match piece.ours {
-            Slot::Word(index) if (index as usize) < OUR_WORDS.len() => words[index as usize] = true,
-            Slot::Float(index) if (index as usize) < OUR_FLOATS => floats[index as usize] = true,
-            _ => {}
+    for position in 4..pieces.len() {
+        let place = at(Rsp, SHADOW_BYTES as i32 + 8 * (position as i32 - 4));
+        match pieces[position].ours {
+            Slot::Word(index) if (index as usize) < OUR_WORDS.len() => {
+                asm.emit(Store(Bits64, place, OUR_WORDS[index as usize]));
+            }
+            Slot::Float(index) if index < 8 => {
+                asm.emit(FromXmm(Precision::Double, Rax, xmm(index)));
+                asm.emit(Store(Bits64, place, Rax));
+            }
+            Slot::Stack(offset) if offset <= i32::MAX as u64 / 2 => {
+                asm.emit(Mov(Rax, Mem(at(Rbp, 16 + offset as i32))));
+                asm.emit(Store(Bits64, place, Rax));
+            }
+            _ => return None,
         }
     }
-    for index in 0..OUR_WORDS.len() {
-        if words[index] {
-            asm.emit(Store(Bits64, at(Rsp, saved as i32 + 8 * index as i32), OUR_WORDS[index]));
+    // A pointer to call comes first, in `rdi`.
+    if slot.is_none() {
+        asm.emit(Mov(R11, Reg(Rdi)));
+    }
+    let (mut words, mut floats, mut loads) = (Vec::new(), Vec::new(), Vec::new());
+    for position in 0..pieces.len().min(4) {
+        match pieces[position].ours {
+            Slot::Word(index) if (index as usize) < OUR_WORDS.len() => {
+                let (to, from) = (WINDOWS_WORDS[position], OUR_WORDS[index as usize]);
+                if to as u8 != from as u8 {
+                    words.push((to, from));
+                }
+            }
+            Slot::Float(index) if index < 8 => {
+                if index != position as u8 {
+                    floats.push((position as u8, index));
+                }
+            }
+            Slot::Stack(offset) if offset <= i32::MAX as u64 / 2 => loads.push((position, offset)),
+            _ => return None,
         }
     }
-    for index in 0..OUR_FLOATS {
-        if floats[index] {
-            asm.emit(FromXmm(Precision::Double, Rax, xmm(index as u8)));
-            asm.emit(Store(Bits64, our_float(saved, index as u8), Rax));
-        }
+    move_words(&mut asm, words);
+    // Loaded last: their registers are then no other argument's source.
+    for (position, offset) in loads {
+        asm.emit(Mov(WINDOWS_WORDS[position], Mem(at(Rbp, 16 + offset as i32))));
     }
+    move_floats(&mut asm, floats);
 
-    for position in 0..pieces.len() {
-        let piece = pieces[position];
-        let source = ours_at(saved, piece.ours);
-        if position < 4 && piece.value.is_float {
-            asm.emit(Mov(Rax, Mem(source)));
-            asm.emit(ToXmm(xmm(position as u8), Rax));
-        } else if position < 4 {
-            asm.emit(Mov(WINDOWS_WORDS[position], Mem(source)));
-        } else {
-            asm.emit(Mov(Rax, Mem(source)));
-            let place = SHADOW_BYTES as i32 + 8 * (position as i32 - 4);
-            asm.emit(Store(Bits64, at(Rsp, place), Rax));
-        }
-    }
-
-    match slot {
-        Some(id) => {
-            asm.refer(LoadAddress(R11), Symbol::Static(id));
-            asm.emit(Mov(R11, Mem(at(R11, 0))));
-        }
-        None => asm.emit(Mov(R11, Mem(at(Rsp, saved as i32)))),
+    if let Some(id) = slot {
+        asm.refer(LoadAddress(R11), Symbol::Static(id));
+        asm.emit(Mov(R11, Mem(at(R11, 0))));
     }
     asm.emit(CallIndirect(R11));
 
@@ -125,6 +227,46 @@ pub fn call(plan: &Plan, slot: Option<ItemId>) -> Option<Code> {
     asm.finish().ok()
 }
 
+/// Moves words between registers as one parallel move: each `(to, from)` reads `from` as it was.
+/// `rax` breaks a cycle.
+fn move_words(asm: &mut Assembler, mut words: Vec<(Register, Register)>) {
+    while !words.is_empty() {
+        let mut free = None;
+        for k in 0..words.len() {
+            let to = words[k].0 as u8;
+            if !words.iter().any(|it| it.1 as u8 == to) {
+                free = Some(k);
+                break;
+            }
+        }
+        match free {
+            Some(k) => {
+                let (to, from) = words.remove(k);
+                asm.emit(Mov(to, Reg(from)));
+            }
+            // A cycle: keep the first move's destination in `rax`, so it is free to overwrite.
+            None => {
+                let to = words[0].0;
+                asm.emit(Mov(Rax, Reg(to)));
+                for it in words.iter_mut() {
+                    if it.1 as u8 == to as u8 {
+                        it.1 = Rax;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Moves floats to their positions, `(to, from)` in increasing order of position. A float's index
+/// among floats is at most its position, so moving the last positions first is safe.
+fn move_floats(asm: &mut Assembler, floats: Vec<(u8, u8)>) {
+    for k in (0..floats.len()).rev() {
+        let (to, from) = floats[k];
+        asm.append(&raw(vec![0x0f, 0x28, 0xc0 | (to << 3) | from])); // movaps xmm(to), xmm(from)
+    }
+}
+
 /// Windows calls this, and it calls a Rattle function. `margin` and `reserve` place Rattle's
 /// stack limit as the start does: `rbx` is `margin` above the thread's `StackLimit`, and `r15` is
 /// `reserve` above `rbx`.
@@ -133,12 +275,10 @@ pub fn entry(plan: &Plan, function: ItemId, margin: i32, reserve: i32) -> Option
     let result = result(plan)?;
     let (ours_stack, _) = plan.arguments.stack_bytes();
     let outgoing = aligned(ours_stack);
-    // From `rsp` up: our stack arguments, Windows' four registers and four floats, the kept
-    // registers, then `xmm6`-`xmm15`, 16-byte aligned.
-    let given = outgoing;
-    let kept = given + 8 * 8;
-    let kept_xmm = aligned(kept + 8 * ENTRY_KEPT.len() as u64);
-    let frame = kept_xmm + 16 * ENTRY_KEPT_XMM as u64;
+    // From `rsp` up: our stack arguments, `xmm6`-`xmm15`, then the kept registers.
+    let kept_xmm = outgoing;
+    let kept = kept_xmm + 16 * ENTRY_KEPT_XMM as u64;
+    let frame = aligned(kept + 8 * ENTRY_KEPT.len() as u64);
     if frame > i32::MAX as u64 / 2 {
         return None;
     }
@@ -148,19 +288,15 @@ pub fn entry(plan: &Plan, function: ItemId, margin: i32, reserve: i32) -> Option
     asm.emit(Lea(Rax, at(Rsp, -(frame as i32))));
     asm.emit(Alu(And, Rax, Imm(-16)));
     asm.emit(Mov(Rsp, Reg(Rax)));
-    for index in 0..ENTRY_KEPT.len() {
-        asm.emit(Store(Bits64, at(Rsp, kept as i32 + 8 * index as i32), ENTRY_KEPT[index]));
-    }
     for index in 0..ENTRY_KEPT_XMM {
         asm.append(&raw(store_xmm(6 + index, kept_xmm as u32 + 16 * index as u32)));
     }
-    for index in 0..4 {
-        asm.emit(Store(Bits64, at(Rsp, given as i32 + 8 * index as i32), WINDOWS_WORDS[index]));
-        asm.emit(FromXmm(Precision::Double, Rax, xmm(index as u8)));
-        asm.emit(Store(Bits64, at(Rsp, given as i32 + 32 + 8 * index as i32), Rax));
+    for index in 0..ENTRY_KEPT.len() {
+        asm.emit(Store(Bits64, at(Rsp, kept as i32 + 8 * index as i32), ENTRY_KEPT[index]));
     }
 
-    // As the start: rbx = StackLimit + margin, r15 = rbx + reserve, r14 = 0.
+    // As the start: rbx = StackLimit + margin, r15 = rbx + reserve, r14 = 0. None of them carries
+    // an argument.
     asm.append(&raw(vec![0x65, 0x48, 0x8b, 0x1c, 0x25, 0x10, 0x00, 0x00, 0x00])); // mov rbx, gs:[0x10]
     asm.emit(Lea(Rbx, at(Rbx, margin)));
     asm.emit(Lea(R15, at(Rbx, reserve)));
@@ -168,37 +304,85 @@ pub fn entry(plan: &Plan, function: ItemId, margin: i32, reserve: i32) -> Option
     asm.emit(Alu(Cmp, Rsp, Reg(R15)));
     asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
 
-    // Stack arguments first, while the word registers are free to carry them.
+    // Our stack arguments first, while Windows' registers still hold theirs.
     for position in 0..pieces.len() {
         let piece = pieces[position];
-        let source = theirs_at(given, position);
-        match piece.ours {
-            Slot::Stack(offset) if offset <= i32::MAX as u64 / 2 => {
-                load(&mut asm, Rax, source, piece.value);
-                asm.emit(Store(Bits64, at(Rsp, offset as i32), Rax));
+        if let Slot::Stack(offset) = piece.ours {
+            if offset > i32::MAX as u64 / 2 {
+                return None;
             }
-            Slot::Stack(_) => return None,
-            Slot::Float(index) => {
-                asm.emit(Mov(Rax, Mem(source)));
-                asm.emit(ToXmm(xmm(index), Rax));
+            if position < 4 && piece.value.is_float {
+                asm.emit(FromXmm(Precision::Double, Rax, xmm(position as u8)));
+            } else if position < 4 {
+                asm.emit(Mov(Rax, Reg(WINDOWS_WORDS[position])));
+            } else {
+                asm.emit(Mov(Rax, Mem(theirs_at(position))));
             }
-            Slot::Word(_) => {}
+            if !piece.value.is_float {
+                extend(&mut asm, Rax, piece.value);
+            }
+            asm.emit(Store(Bits64, at(Rsp, offset as i32), Rax));
+        }
+    }
+    // Then the registers: words as one parallel move and floats by position, then what Windows
+    // left on the stack, then the narrow words extended in place.
+    let (mut words, mut floats, mut loads) = (Vec::new(), Vec::new(), Vec::new());
+    for position in 0..pieces.len() {
+        match pieces[position].ours {
+            Slot::Word(index) if (index as usize) < OUR_WORDS.len() => {
+                let to = OUR_WORDS[index as usize];
+                if position >= 4 {
+                    loads.push((to, position, false));
+                } else if to as u8 != WINDOWS_WORDS[position] as u8 {
+                    words.push((to, WINDOWS_WORDS[position]));
+                }
+            }
+            Slot::Float(index) if index < 8 => {
+                if position >= 4 {
+                    loads.push((Rax, position, true));
+                    floats.push((index, 255));
+                } else if index != position as u8 {
+                    floats.push((index, position as u8));
+                }
+            }
+            Slot::Stack(_) => {}
+            _ => return None,
+        }
+    }
+    move_words(&mut asm, words);
+    // A float's index is at most its position, so moving the first positions first is safe.
+    let mut stacked = 0;
+    for &(to, from) in &floats {
+        if from != 255 {
+            asm.append(&raw(vec![0x0f, 0x28, 0xc0 | (to << 3) | from])); // movaps xmm(to), xmm(from)
+        }
+    }
+    for &(to, position, is_float) in &loads {
+        asm.emit(Mov(if is_float { Rax } else { to }, Mem(theirs_at(position))));
+        if is_float {
+            // The floats from the stack, in order, go to the indices recorded with 255.
+            while floats[stacked].1 != 255 {
+                stacked += 1;
+            }
+            asm.emit(ToXmm(xmm(floats[stacked].0), Rax));
+            stacked += 1;
         }
     }
     for position in 0..pieces.len() {
         let piece = pieces[position];
-        if let Slot::Word(index) = piece.ours {
-            let register = OUR_WORDS[(index as usize).min(OUR_WORDS.len() - 1)];
-            load(&mut asm, register, theirs_at(given, position), piece.value);
+        if let Slot::Word(index) = piece.ours
+            && !piece.value.is_float
+        {
+            extend(&mut asm, OUR_WORDS[index as usize], piece.value);
         }
     }
+
     asm.refer(Call, Symbol::Function(function));
     if let Some(value) = result {
         if !value.is_float {
             extend(&mut asm, Rax, value);
         }
     }
-
     for index in 0..ENTRY_KEPT_XMM {
         asm.append(&raw(load_xmm(6 + index, kept_xmm as u32 + 16 * index as u32)));
     }
@@ -232,33 +416,9 @@ fn result(plan: &Plan) -> Option<Option<Value>> {
     }
 }
 
-/// Where the import's adapter saved one of its own arguments, or where its caller left it.
-fn ours_at(saved: u64, slot: Slot) -> Address {
-    match slot {
-        Slot::Word(index) => at(Rsp, saved as i32 + 8 * index as i32),
-        Slot::Float(index) => our_float(saved, index),
-        // Above the saved `rbp` and the return address.
-        Slot::Stack(offset) => at(Rbp, 16 + offset as i32),
-    }
-}
-
-fn our_float(saved: u64, index: u8) -> Address {
-    at(Rsp, saved as i32 + 8 * (OUR_WORDS.len() as i32 + index as i32))
-}
-
-/// Where Windows left an entry's argument: saved from its register, or above the shadow space.
-fn theirs_at(given: u64, position: usize) -> Address {
-    if position < 4 {
-        return at(Rsp, given as i32 + 8 * position as i32);
-    }
+/// Where Windows left an entry's argument past the fourth: above the shadow space.
+fn theirs_at(position: usize) -> Address {
     at(Rbp, 16 + SHADOW_BYTES as i32 + 8 * (position as i32 - 4))
-}
-
-fn load(asm: &mut Assembler, to: Register, from: Address, value: Value) {
-    asm.emit(Mov(to, Mem(from)));
-    if !value.is_float {
-        extend(asm, to, value);
-    }
 }
 
 /// Some compilers extend a narrow number, and others leave any bits above it.
@@ -308,9 +468,15 @@ fn xmm_at(opcode: u8, n: u8, offset: u32) -> Vec<u8> {
     }
     bytes.push(0x0f);
     bytes.push(opcode);
-    bytes.push(0x84 | ((n & 7) << 3)); // mod 10, rm 100: [SIB + disp32]
-    bytes.push(0x24); // SIB: base rsp, no index
-    bytes.extend_from_slice(&offset.to_le_bytes());
+    if offset < 128 {
+        bytes.push(0x44 | ((n & 7) << 3)); // mod 01, rm 100: [SIB + disp8]
+        bytes.push(0x24); // SIB: base rsp, no index
+        bytes.push(offset as u8);
+    } else {
+        bytes.push(0x84 | ((n & 7) << 3)); // mod 10, rm 100: [SIB + disp32]
+        bytes.push(0x24);
+        bytes.extend_from_slice(&offset.to_le_bytes());
+    }
     bytes
 }
 

@@ -18,9 +18,9 @@ Measured on Windows 10 x64. Every number links to a report with the method and r
 | --- | ---: | ---: | --- |
 | B01: exit with code 42 | **1024 B** | 1024 B | tie: 1024 B is the smallest valid PE image with code |
 | B02: hello world through `std::io` | **1024 B** | 1024 B | tie |
-| B03: an 800 × 600 window, painted, closed by Esc or X | 4608 B | 2048 B | limit 10 KiB |
-| B04: a turning OpenGL cube, six colored faces, depth buffer | 7680 B | 3584 B | limit 16 KiB |
-| B05: a playable 3D maze made from a seed: walk, turn, walls, five pickups, exit, victory screen, restart | 16384 B | 7168 B | limit 64 KiB |
+| B03: an 800 × 600 window, painted, closed by Esc or X | 3072 B | 2048 B | limit 10 KiB |
+| B04: a turning OpenGL cube, six colored faces, depth buffer | 5120 B | 3584 B | limit 16 KiB |
+| B05: a playable 3D maze made from a seed: walk, turn, walls, five pickups, exit, victory screen, restart | 12800 B | 7168 B | limit 64 KiB |
 | six speed kernels together | **9216 B** | 13824 B (MSVC `/O1`) | smallest of all eight compilers and profiles tested |
 
 **Speed** ([bench/speed/SPEED_REPORT.md](bench/speed/SPEED_REPORT.md)). Six kernels written the same way in Rattle and C; geometric mean of median times, relative to Clang `-O2`.
@@ -57,7 +57,7 @@ To build the compiler, see [docs/BUILDING.md](docs/BUILDING.md). It needs Docker
 - **Profiles.** `--baseline` (Rattle's bootstrap code generator), `-O3` (the optimizing generator), and `-Oz` (`-O3` tuned for size, with a link that drops every unused runtime routine). `-Oz --baseline` gives the baseline generator with the small link.
 - **Runtime.** A Windows start routine, stack checks against the thread's real stack, memory pages through `VirtualAlloc`/`VirtualFree`, and `write` to stdout/stderr through `WriteFile`. Panics print their message to stderr and end the process.
 - **Libraries.** Rattle's `core`, `alloc` and `std` as far as they need only those calls.
-- **Calling Windows.** `unsafe extern "C"` functions of `KERNEL32`, and for `--subsystem windows` of `USER32`, `GDI32` and `OPENGL32`, from a closed list in the linker; each call goes through an adapter to Microsoft's x64 convention (by position, floats in `xmm0`-`xmm3`, shadow space). An `extern "C" fn` can be given to Windows to call, as a window procedure is: its adapter keeps what Microsoft's convention leaves to the callee and sets up Rattle's registers. Arguments and results of up to 8 bytes; pass larger ones by pointer.
+- **Calling Windows.** `unsafe extern "C"` functions of `KERNEL32`, and for `--subsystem windows` of `USER32`, `GDI32` and `OPENGL32`, from a closed list in the linker; each call goes through an adapter to Microsoft's x64 convention (by position, floats in `xmm0`-`xmm3`, shadow space); for up to four arguments it is a few register moves and a jump to one routine that the program's imports share. An `extern "C" fn` can be given to Windows to call, as a window procedure is: its adapter keeps what Microsoft's convention leaves to the callee and sets up Rattle's registers. Arguments and results of up to 8 bytes; pass larger ones by pointer.
 - **The image.** A new PE32+ linker, with `.pdata`/`.xdata` for every function that has a frame, ASLR (high entropy) and NX. Rebuilds are byte-identical. Base relocations are written when data holds absolute addresses, but a load away from the preferred base is so far tested only with a hand-made image.
 
 **Not yet.** Files, stdin, command-line arguments, threads, and DLLs other than those four. Hosting the compiler on Windows (`rattle.exe`): it runs on Linux or WSL2 and cross-compiles.
@@ -76,9 +76,9 @@ The project started from a challenge: can Rattle beat the smallest hand-tuned CR
 | --- | ---: | --- |
 | B01: return 42 | 4 KiB | tie with C at 1024 B |
 | B02: hello world | 6 KiB | tie with C at 1024 B |
-| B03: Win32 window | 10 KiB | 4608 B; C 2048 B |
-| B04: OpenGL cube | 16 KiB | 7680 B; C 3584 B |
-| B05: procedural 3D game | 64 KiB | 16384 B; C 7168 B |
+| B03: Win32 window | 10 KiB | 3072 B; C 2048 B |
+| B04: OpenGL cube | 16 KiB | 5120 B; C 3584 B |
+| B05: procedural 3D game | 64 KiB | 12800 B; C 7168 B |
 
 Progress and design notes are in [WIN64_STATUS.md](WIN64_STATUS.md).
 

@@ -1,6 +1,6 @@
 # Size report
 
-Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Rattle at `-Oz` ties C_min on B01 and B02 (1024 B each), builds B03 in 4608 B and B04 in 7680 B (2.2× C_min), and B05, a playable 3D maze, in 16384 B (2.3× C_min), all within the spec's budgets.**
+Benchmarks from §8 of [the spec](../../Rattle_Win64_NoCRT.md). 1 KiB = 1024 B. Sizes are whole files on disk. **Rattle at `-Oz` ties C_min on B01 and B02 (1024 B each), builds B03 in 3072 B (1.5× C_min), B04 in 5120 B (1.4×) and B05, a playable 3D maze, in 12800 B (1.8×), all within the spec's budgets.**
 
 ## C_min so far
 
@@ -74,3 +74,13 @@ B02's gap is the table runtime, which baseline code reaches as soon as it uses a
 **B03 and B04.** Of `.text`, the adapters to Microsoft's convention take most: B03 has 2606 B of code, of which 1831 B are 17 adapters, 700 B the program and 75 B the runtime; B04 has 5164 B, of which 3258 B are 31 adapters and 1831 B the program. An adapter opens a Win64 frame, checks the stack, saves the argument registers it reads, fills Windows' registers and calls through the IAT slot (about 100 B each; a window procedure's entry adapter, which saves what Windows keeps, 389 B). Sharing adapters of the same shape, or calling Windows directly from O3 code, would bring both close to C.
 
 **B05.** 13168 B of `.text`: 37 adapters 3835 B, the runtime 75 B, the program 9258 B. The C program's whole image is 7168 B, so here the gap is in O3's code for the program as much as in the adapters: it inlines the drawing loops and keeps every float constant as its own load.
+
+**Smaller adapters** (compiler `rattle-win64-7282b140`). An import of at most four arguments now gets a short adapter: it moves the arguments from Rattle's registers to Windows' as one parallel move (none at all for `glVertex3f`, whose floats are already in `xmm0`-`xmm2`), puts the address of its IAT slot in `r11` and jumps to `win64::call`, a routine all of them share, which opens the frame, checks the stack and calls. A narrow result is extended by a routine of 8-9 bytes that calls the shared one. Imports with more arguments store those past the fourth straight from where Rattle passed them and move the rest; the window procedure's adapter moves Windows' arguments to Rattle's registers instead of through memory. At `-Oz` adapters are packed with no alignment, as the runtime's routines are.
+
+| program | before | now | C_min | adapters before → now | program code |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| B03 `window.rt` | 4608 | **3072** | 2048 | 1831 B (17) → 777 B (20 with shared) | 700 B |
+| B04 `cube.rt` | 7680 | **5120** | 3584 | 3258 B (31) → 1096 B (35) | 1831 B |
+| B05 `maze.rt` | 16384 | **12800** | 7168 | 3835 B (37) → 1244 B (41) | 9258 B |
+
+What is left of the gap is mostly the program's own code at O3; the window procedure's adapter (305 B, of which 160 B save and restore `xmm6`-`xmm15`) is the largest adapter left.

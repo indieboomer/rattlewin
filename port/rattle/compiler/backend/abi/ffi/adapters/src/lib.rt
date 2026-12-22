@@ -22,7 +22,7 @@ use foreign::{Crossing, Role};
 use layout::{ItemMap, Types};
 use limits::CompilationConfig;
 use mir::PackedDeclaration;
-use object::{Contents, Declaration, Definition, Object, Symbol, foreign_id};
+use object::{Code, Contents, Declaration, Definition, Object, Symbol, foreign_id};
 use plan::Plan;
 use std::collections::HashSet;
 
@@ -138,13 +138,31 @@ pub fn add_windows(
     }
 
     let mut adapters = Vec::new();
+    // The routines that short adapters jump to, each once.
+    let mut routines: Vec<(String, Definition)> = Vec::new();
     for crossing in &all {
-        let definition = windows_adapter(&mut types, crossing, margin, reserve);
-        adapters.push(definition.ok_or(Error(crossing.name().clone()))?);
+        let (definition, routine) = windows_adapter(&mut types, crossing, margin, reserve)
+            .ok_or(Error(crossing.name().clone()))?;
+        adapters.push(definition);
+        if let Some((name, code)) = routine
+            && !routines.iter().any(|it| it.0.as_str() == name.as_str())
+        {
+            let definition = Definition::new(Declaration::foreign(name.as_str()), Contents::Code(code));
+            routines.push((name, definition));
+        }
+    }
+    // The routines for narrow results call the plain one.
+    if !routines.is_empty() && !routines.iter().any(|it| it.0.as_str() == windows::PLAIN_CALL) {
+        let code = windows::shared_call(None).ok_or(Error(Name::new(windows::PLAIN_CALL)))?;
+        let definition = Definition::new(Declaration::foreign(windows::PLAIN_CALL), Contents::Code(code));
+        routines.push((String::from(windows::PLAIN_CALL), definition));
     }
     let mut shared = Vec::new();
     for definition in &adapters {
         shared.push(definition.declaration().clone());
+    }
+    for (_, definition) in routines {
+        adapters.push(definition);
     }
     let mut linked = pointers::redirect(&objects, &all, &shared);
     let imports = declare_functions(&objects, &all);
@@ -184,22 +202,33 @@ pub fn imported_names_once(objects: &[Object]) -> Vec<Name> {
     names
 }
 
+/// A crossing's adapter, and for a short one the shared routine it jumps to, by name.
 #[partial]
 fn windows_adapter(
     types: &mut Types<'_>,
     crossing: &Crossing,
     margin: i32,
     reserve: i32,
-) -> Option<Definition> {
+) -> Option<(Definition, Option<(String, Code)>)> {
     let plan = Plan::new(types, crossing)?;
+    let mut routine = None;
     let code = match crossing.role() {
-        Role::Import => windows::call(&plan, Some(foreign_id(crossing.symbol()?.as_str())))?,
+        Role::Import => {
+            let slot = foreign_id(crossing.symbol()?.as_str());
+            match windows::short_call(&plan, slot) {
+                Some((code, name)) => {
+                    routine = Some((name, windows::shared_call(windows::result_of(&plan)?)?));
+                    code
+                }
+                None => windows::call(&plan, Some(slot))?,
+            }
+        }
         Role::CallOfPointer => windows::call(&plan, None)?,
         Role::Entry => windows::entry(&plan, crossing.function(), margin, reserve)?,
         Role::ShimImport | Role::ThreadEnd => return None,
     };
     let name = foreign::adapter_name(crossing.name().as_str());
-    Some(Definition::new(Declaration::foreign(name.as_str()), Contents::Code(code)))
+    Some((Definition::new(Declaration::foreign(name.as_str()), Contents::Code(code)), routine))
 }
 
 fn declare_functions(objects: &[Object], crossings: &[Crossing]) -> Vec<Declaration> {

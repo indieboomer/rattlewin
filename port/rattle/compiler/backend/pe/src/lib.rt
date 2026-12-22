@@ -580,6 +580,9 @@ fn measure(
                 };
                 let align = match (part, definition.symbol()) {
                     (Part::Text, Symbol::Runtime(_)) => runtime_alignment,
+                    // Adapters to Windows' convention and their shared routines, which have no
+                    // constant pool, pack as the runtime's routines do.
+                    (Part::Text, _) if definition.declaration().is_foreign() => runtime_alignment,
                     (Part::Text, _) => code_alignment,
                     (_, _) => contents.align().max(1),
                 };

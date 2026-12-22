@@ -11,8 +11,8 @@ Last updated 2026-12-22. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md). S
 | `-O3` on Win64 | **Done**: all tests but `compute` (upstream O3 miscompile) |
 | `-Oz` | **Done**: O3 tuned for size with a pruned link. B01 and B02 = **1024 B, tie C_min** |
 | Win64 FFI, GUI subsystem | **Done**: calls to `KERNEL32`, `USER32`, `GDI32`, `OPENGL32` in Microsoft's convention, callbacks from Windows (`WndProc`), `--subsystem windows` |
-| B03 window, B04 OpenGL cube | **Done, verified on Windows 10 x64** at all four profiles: 4608 B and 7680 B at `-Oz` (C_min 2048 B and 3584 B) |
-| B05 3D maze | **Done, verified on Windows 10 x64** at all four profiles: 16384 B at `-Oz` (C_min 7168 B); played to the end by `tests/win64/run-maze.py` |
+| B03 window, B04 OpenGL cube | **Done, verified on Windows 10 x64** at all four profiles: 3072 B and 5120 B at `-Oz` (C_min 2048 B and 3584 B) |
+| B05 3D maze | **Done, verified on Windows 10 x64** at all four profiles: 12800 B at `-Oz` (C_min 7168 B); played to the end by `tests/win64/run-maze.py` |
 | Benchmarks | Speed, porting and other-compiler comparisons done ([bench/](bench/), [bench/others](bench/others/OTHERS_REPORT.md)) |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
@@ -347,7 +347,7 @@ The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 
 4. Report the two upstream O3 miscompiles: minimal reproducers and issue text are in [docs/upstream-bugs/](docs/upstream-bugs/README.md). Filing them is up to the owner.
 5. Prove a load away from the preferred base on Windows for an image with relocations.
 6. The table runtime's frames below `rsp` and its missing unwind data (see the audit). This matters less now, since `-Oz` links no table runtime in any test.
-7. Done: B03 and B04 (see below). B05 done too (below). Next: smaller adapters (they are ~70% of B03's and B04's code); `rattle.exe` on Windows (compare with openrattleorg's route first, [bench/others](bench/others/OTHERS_REPORT.md)).
+7. Done: B03 and B04 (see below). B05 done too (below). Smaller adapters done (below). Next: `rattle.exe` on Windows (compare with openrattleorg's route first, [bench/others](bench/others/OTHERS_REPORT.md)).
 8. Proof reconnaissance, stage A only: what theorems about the PE linker alone (sections, IAT slots, `.pdata` coverage) would take.
 
 ## B02 to 1024 B, B03 and B04 (compiler `rattle-win64-1cc3c735`)
@@ -371,3 +371,14 @@ Values of up to 8 bytes only; a larger one is refused with a message. The O3 bui
 ## B05: a playable 3D maze (compiler `rattle-win64-1cc3c735`)
 
 `tests/win64/maze.rt`, with no compiler change: every Windows function it needs was already on the allowed list. A maze of 8 × 8 cells is made by a depth-first walk from an LCG seed; the player walks a square at a time and turns by 90° (arrows or WASD), the camera following over 120 ms; five spinning pickups, an exit that turns from red to green, a count in the corner and in the title, a victory screen with "WIN" in blocks, and R or Enter for the next maze. The game's logic acts on each key at once, so a test can play it: `tests/win64/run-maze.py` makes the same mazes, finds a way through, and sends the keys as the keyboard would (rules frozen in the program's header, shared with `bench/size/c/maze.c`). It passes at all four profiles and for the C builds; a C build without the wall check fails it.
+
+## Smaller adapters (compiler `rattle-win64-7282b140`)
+
+Adapters were ~70% of B03's and B04's code: each opened its frame, checked the stack, saved Rattle's argument registers and loaded Windows' from the saved copies, about 100 B each. Now:
+
+- an import of at most four arguments, all in registers, gets a short adapter: a parallel move of words (`rax` breaks a cycle), `movaps` for floats whose position differs from their index, `lea r11, [slot]` and `jmp win64::call`. 12-24 B. `win64::call` (52 B) opens the frame, checks the stack, and calls `[r11]`. For a narrow result the adapter jumps instead to `win64::call::u32` (or `::i32`, `::u16`, ...), 8-9 B, which calls `win64::call` and extends `rax`; it moves `rsp` only by that call, so it needs no unwind data;
+- other imports store the arguments past the fourth into the outgoing area straight from Rattle's registers or stack, then do the same moves for the first four;
+- the entry adapter moves Windows' arguments to Rattle's registers directly, and saves `xmm6`-`xmm15` with 8-bit offsets where they fit (389 B → 305 B);
+- at `-Oz` the linker packs adapters (foreign symbols) with no alignment, as the runtime's routines.
+
+B03 4608 → 3072 B, B04 7680 → 5120 B, B05 16384 → 12800 B; all four profiles pass `check.ps1`, including the window, cube and maze runs.
