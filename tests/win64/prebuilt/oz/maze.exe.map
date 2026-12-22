@@ -1,0 +1,93 @@
+00001000        0 .text         maze::main [thunk]
+00001000     4064 .text         maze::main [function]
+00001fe0        0 .text         maze::impl-Game::new_maze [thunk]
+00001fe0     1609 .text         maze::impl-Game::new_maze [function]
+00002630        0 .text         maze::show_title [thunk]
+00002630      116 .text         maze::show_title [function]
+000026b0        0 .text         maze::impl-Game::camera [thunk]
+000026b0      184 .text         maze::impl-Game::camera [function]
+00002770        0 .text         maze::impl-Game::walk [thunk]
+00002770      245 .text         maze::impl-Game::walk [function]
+00002870        0 .text         maze::draw_world [thunk]
+00002870     2984 .text         maze::draw_world [function]
+00003420        0 .text         maze::procedure [thunk]
+00003420       56 .text         maze::procedure [function]
+000044a0        4 .rdata        maze::CLASS_NAME::string-0 [static]
+000044a4       24 .rdata        maze::CUBE::constant-value [static]
+000044bc       15 .rdata        maze::WIN::constant-value [static]
+00003460       72 .text         maze::GetModuleHandleA::adapter [function]
+000034b0       64 .text         maze::GetTickCount::adapter [function]
+000034f0       82 .text         maze::LoadCursorA::adapter [function]
+00003550       75 .text         maze::RegisterClassA::adapter [function]
+000035a0       95 .text         maze::AdjustWindowRect::adapter [function]
+00003600      198 .text         maze::CreateWindowExA::adapter [function]
+000036d0       85 .text         maze::SetWindowTextA::adapter [function]
+00003730      120 .text         maze::PeekMessageA::adapter [function]
+000037b0       72 .text         maze::DispatchMessageA::adapter [function]
+00003800      102 .text         maze::DefWindowProcA::adapter [function]
+00003870       75 .text         maze::DestroyWindow::adapter [function]
+000038c0       72 .text         maze::PostQuitMessage::adapter [function]
+00003910       72 .text         maze::GetDC::adapter [function]
+00003960       85 .text         maze::ChoosePixelFormat::adapter [function]
+000039c0       95 .text         maze::SetPixelFormat::adapter [function]
+00003a20       75 .text         maze::SwapBuffers::adapter [function]
+00003a70       72 .text         maze::wglCreateContext::adapter [function]
+00003ac0       85 .text         maze::wglMakeCurrent::adapter [function]
+00003b20      102 .text         maze::glViewport::adapter [function]
+00003b90       72 .text         maze::glMatrixMode::adapter [function]
+00003be0       62 .text         maze::glLoadIdentity::adapter [function]
+00003c20      194 .text         maze::glFrustum::adapter [function]
+00003cf0      194 .text         maze::glOrtho::adapter [function]
+00003dc0       72 .text         maze::glEnable::adapter [function]
+00003e10       72 .text         maze::glDisable::adapter [function]
+00003e60      142 .text         maze::glClearColor::adapter [function]
+00003ef0       72 .text         maze::glClear::adapter [function]
+00003f40      122 .text         maze::glTranslatef::adapter [function]
+00003fc0      142 .text         maze::glRotatef::adapter [function]
+00004050       62 .text         maze::glPushMatrix::adapter [function]
+00004090       62 .text         maze::glPopMatrix::adapter [function]
+000040d0       72 .text         maze::glBegin::adapter [function]
+00004120       62 .text         maze::glEnd::adapter [function]
+00004160      122 .text         maze::glColor3f::adapter [function]
+000041e0      122 .text         maze::glVertex3f::adapter [function]
+00004260      102 .text         maze::glVertex2f::adapter [function]
+000042d0      389 .text         maze::procedure::adapter [function]
+00004455       72 .text         _start [runtime]
+0000449d        3 .text         _overflow [runtime]
+import KERNEL32.dll!ExitProcess
+import KERNEL32.dll!GetModuleHandleA
+import KERNEL32.dll!GetTickCount
+import USER32.dll!RegisterClassA
+import USER32.dll!CreateWindowExA
+import USER32.dll!DefWindowProcA
+import USER32.dll!PeekMessageA
+import USER32.dll!DispatchMessageA
+import USER32.dll!PostQuitMessage
+import USER32.dll!DestroyWindow
+import USER32.dll!LoadCursorA
+import USER32.dll!GetDC
+import USER32.dll!SetWindowTextA
+import USER32.dll!AdjustWindowRect
+import GDI32.dll!ChoosePixelFormat
+import GDI32.dll!SetPixelFormat
+import GDI32.dll!SwapBuffers
+import OPENGL32.dll!wglCreateContext
+import OPENGL32.dll!wglMakeCurrent
+import OPENGL32.dll!glClear
+import OPENGL32.dll!glClearColor
+import OPENGL32.dll!glEnable
+import OPENGL32.dll!glDisable
+import OPENGL32.dll!glMatrixMode
+import OPENGL32.dll!glLoadIdentity
+import OPENGL32.dll!glFrustum
+import OPENGL32.dll!glOrtho
+import OPENGL32.dll!glTranslatef
+import OPENGL32.dll!glRotatef
+import OPENGL32.dll!glBegin
+import OPENGL32.dll!glEnd
+import OPENGL32.dll!glColor3f
+import OPENGL32.dll!glVertex3f
+import OPENGL32.dll!glVertex2f
+import OPENGL32.dll!glViewport
+import OPENGL32.dll!glPushMatrix
+import OPENGL32.dll!glPopMatrix

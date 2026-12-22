@@ -12,7 +12,8 @@ Last updated 2026-12-22. Spec: [Rattle_Win64_NoCRT.md](Rattle_Win64_NoCRT.md). S
 | `-Oz` | **Done**: O3 tuned for size with a pruned link. B01 and B02 = **1024 B, tie C_min** |
 | Win64 FFI, GUI subsystem | **Done**: calls to `KERNEL32`, `USER32`, `GDI32`, `OPENGL32` in Microsoft's convention, callbacks from Windows (`WndProc`), `--subsystem windows` |
 | B03 window, B04 OpenGL cube | **Done, verified on Windows 10 x64** at all four profiles: 4608 B and 7680 B at `-Oz` (C_min 2048 B and 3584 B) |
-| Benchmarks | Speed, porting and other-compiler comparisons done ([bench/](bench/), [bench/others](bench/others/OTHERS_REPORT.md)). B05 not started |
+| B05 3D maze | **Done, verified on Windows 10 x64** at all four profiles: 16384 B at `-Oz` (C_min 7168 B); played to the end by `tests/win64/run-maze.py` |
+| Benchmarks | Speed, porting and other-compiler comparisons done ([bench/](bench/), [bench/others](bench/others/OTHERS_REPORT.md)) |
 
 The M0 images are **loader tests only**. They contain no Rattle-compiled code and don't count as Rattle compilation.
 
@@ -346,7 +347,7 @@ The table runtime and the heap are not linked at all. `.text` is 768 B, one 512 
 4. Report the two upstream O3 miscompiles: minimal reproducers and issue text are in [docs/upstream-bugs/](docs/upstream-bugs/README.md). Filing them is up to the owner.
 5. Prove a load away from the preferred base on Windows for an image with relocations.
 6. The table runtime's frames below `rsp` and its missing unwind data (see the audit). This matters less now, since `-Oz` links no table runtime in any test.
-7. Done: B03 and B04 (see below). Next: B05; smaller adapters (they are ~70% of B03's and B04's code); `rattle.exe` on Windows (compare with openrattleorg's route first, [bench/others](bench/others/OTHERS_REPORT.md)).
+7. Done: B03 and B04 (see below). B05 done too (below). Next: smaller adapters (they are ~70% of B03's and B04's code); `rattle.exe` on Windows (compare with openrattleorg's route first, [bench/others](bench/others/OTHERS_REPORT.md)).
 8. Proof reconnaissance, stage A only: what theorems about the PE linker alone (sections, IAT slots, `.pdata` coverage) would take.
 
 ## B02 to 1024 B, B03 and B04 (compiler `rattle-win64-1cc3c735`)
@@ -366,3 +367,7 @@ Values of up to 8 bytes only; a larger one is refused with a message. The O3 bui
 **Tests.** `tests/win64/window.rt` and `cube.rt`, with C references `bench/size/c/window.c` and `cube.c` and the same frozen behaviour. `tests/win64/run-window.ps1` checks from outside: client 800×600, the fill color (B03), the clear color in a corner and faces that change at the center (B04), and exit 0 after Esc and after WM_CLOSE. All four profiles pass. `check.ps1` runs them unless `-SkipGui` (CI: a hosted runner has no desktop).
 
 **Quick builds.** `tools/quick-build.sh COMPILER` compiles the dev tree's compiler once with a given compiler and links it with the last bootstrap's image (~40 s), then builds the library with it (~3.5 min). Sizes and timings are still taken from full bootstraps only.
+
+## B05: a playable 3D maze (compiler `rattle-win64-1cc3c735`)
+
+`tests/win64/maze.rt`, with no compiler change: every Windows function it needs was already on the allowed list. A maze of 8 × 8 cells is made by a depth-first walk from an LCG seed; the player walks a square at a time and turns by 90° (arrows or WASD), the camera following over 120 ms; five spinning pickups, an exit that turns from red to green, a count in the corner and in the title, a victory screen with "WIN" in blocks, and R or Enter for the next maze. The game's logic acts on each key at once, so a test can play it: `tests/win64/run-maze.py` makes the same mazes, finds a way through, and sends the keys as the keyboard would (rules frozen in the program's header, shared with `bench/size/c/maze.c`). It passes at all four profiles and for the C builds; a C build without the wall check fails it.

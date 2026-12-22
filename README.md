@@ -20,6 +20,7 @@ Measured on Windows 10 x64. Every number links to a report with the method and r
 | B02: hello world through `std::io` | **1024 B** | 1024 B | tie |
 | B03: an 800 × 600 window, painted, closed by Esc or X | 4608 B | 2048 B | limit 10 KiB |
 | B04: a turning OpenGL cube, six colored faces, depth buffer | 7680 B | 3584 B | limit 16 KiB |
+| B05: a playable 3D maze made from a seed: walk, turn, walls, five pickups, exit, victory screen, restart | 16384 B | 7168 B | limit 64 KiB |
 | six speed kernels together | **9216 B** | 13824 B (MSVC `/O1`) | smallest of all eight compilers and profiles tested |
 
 **Speed** ([bench/speed/SPEED_REPORT.md](bench/speed/SPEED_REPORT.md)). Six kernels written the same way in Rattle and C; geometric mean of median times, relative to Clang `-O2`.
@@ -47,7 +48,7 @@ The test programs are in [tests/win64/prebuilt](tests/win64/prebuilt), built at 
 powershell -File tests/win64/check.ps1 -Root tests/win64/prebuilt
 ```
 
-It runs every program and checks exit codes, the exact bytes of `hello`, the window's size and pixels and the cube's turning from outside each program ([tests/win64/run-window.ps1](tests/win64/run-window.ps1)), the PE structure ([tools/pe/pecheck.py](tools/pe/pecheck.py)), unwind-data coverage ([tools/pe/pdata_cover.py](tools/pe/pdata_cover.py)) and the `-Oz` size limits. [CI](.github/workflows/win64-check.yml) runs the same on a clean Windows machine, except opening the window and the cube (`-SkipGui`: a hosted runner has no desktop).
+It runs every program and checks exit codes, the exact bytes of `hello`, the window's size and pixels and the cube's turning from outside each program ([tests/win64/run-window.ps1](tests/win64/run-window.ps1)), plays the maze to the end twice by sending it keys ([tests/win64/run-maze.py](tests/win64/run-maze.py)), the PE structure ([tools/pe/pecheck.py](tools/pe/pecheck.py)), unwind-data coverage ([tools/pe/pdata_cover.py](tools/pe/pdata_cover.py)) and the `-Oz` size limits. [CI](.github/workflows/win64-check.yml) runs the same on a clean Windows machine, except opening the window, the cube and the maze (`-SkipGui`: a hosted runner has no desktop).
 
 To build the compiler, see [docs/BUILDING.md](docs/BUILDING.md). It needs Docker, about 16 GB of RAM, and some hours for the first build.
 
@@ -77,7 +78,7 @@ The project started from a challenge: can Rattle beat the smallest hand-tuned CR
 | B02: hello world | 6 KiB | tie with C at 1024 B |
 | B03: Win32 window | 10 KiB | 4608 B; C 2048 B |
 | B04: OpenGL cube | 16 KiB | 7680 B; C 3584 B |
-| B05: procedural 3D game | 64 KiB | not started |
+| B05: procedural 3D game | 64 KiB | 16384 B; C 7168 B |
 
 Progress and design notes are in [WIN64_STATUS.md](WIN64_STATUS.md).
 

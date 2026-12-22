@@ -31,3 +31,8 @@ B04,C,clang18-lld18,merged,3584,2,,ok,pass,e486515e793dd5b3,"-Oz; /subsystem:win
 B04,C,clang18-lld18,plain,4608,3,,ok,not-run,2dce44c58cfb383a,
 B04,Rattle,rattle-win64-1cc3c735,Oz-O3,7680,1,34,ok,pass,fcfdf6ad19f91628,"cube.rt -Oz --subsystem windows; 31 adapters 3258 B of 5164 B code"
 B04,Rattle,rattle-win64-1cc3c735,O3,47616,4,,ok,pass,f7754d3f5dbd2cec,"cube.rt -O3; no pruning"
+B05,C,clang18-lld18,merged,7168,2,,ok,pass,dc79b2585272b9d8,"-Oz; /subsystem:windows; own memset"
+B05,C,clang18-lld18,plain,8192,3,,ok,not-run,ead0c5f02e2f837f,
+B05,C,msvc19.51-link14.51,merged,8192,,,ok,pass,,"/O1 /Gy; /opt:ref /opt:icf, merged .rdata and .pdata"
+B05,Rattle,rattle-win64-1cc3c735,Oz-O3,16384,1,44,ok,pass,51d1a407e2d12626,"maze.rt -Oz --subsystem windows; 37 adapters 3835 B of 13168 B code"
+B05,Rattle,rattle-win64-1cc3c735,O3,57856,4,,ok,pass,6217716e7c31bcf1,"maze.rt -O3; no pruning"

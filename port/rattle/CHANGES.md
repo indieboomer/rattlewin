@@ -60,7 +60,7 @@ As the Apache License 2.0 (section 4b) asks, this file states which upstream fil
 - `compiler/driver/src/query.rt`
 - `compiler/driver/src/session.rt`
 
-## New files (19)
+## New files (20)
 
 - `compiler/backend/abi/ffi/adapters/src/windows.rt`
 - `compiler/backend/pe/BUILD.bazel`
@@ -79,5 +79,6 @@ As the Apache License 2.0 (section 4b) asks, this file states which upstream fil
 - `tests/win64/generic.rt`
 - `tests/win64/hello.rt`
 - `tests/win64/hello_raw.rt`
+- `tests/win64/maze.rt`
 - `tests/win64/overflow.rt`
 - `tests/win64/window.rt`

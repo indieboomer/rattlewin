@@ -47,7 +47,7 @@ EXPORTS
 CreateSolidBrush
 DeleteObject
 DEF
-# B04: the cube's imports, beside B03's.
+# B04 and B05: the cube's and the maze's imports, beside B03's (a name no program uses is not imported).
 cat > "$out/kernel32-cube.def" <<'DEF'
 LIBRARY KERNEL32.dll
 EXPORTS
@@ -68,6 +68,7 @@ DefWindowProcA
 DestroyWindow
 PostQuitMessage
 GetDC
+SetWindowTextA
 DEF
 cat > "$out/gdi32-cube.def" <<'DEF'
 LIBRARY GDI32.dll
@@ -94,6 +95,11 @@ glBegin
 glEnd
 glColor3f
 glVertex3f
+glOrtho
+glDisable
+glPushMatrix
+glPopMatrix
+glVertex2f
 DEF
 for lib in kernel32-gui user32 gdi32 kernel32-cube user32-cube gdi32-cube opengl32; do
   llvm-dlltool -m i386:x86-64 -d "$out/$lib.def" -l "$out/$lib.lib"
@@ -121,6 +127,10 @@ variant() {
   lld-link "${lflags[@]/\/subsystem:console//subsystem:windows}" "${extra[@]}" "$out/kernel32-cube.lib" \
     "$out/user32-cube.lib" "$out/gdi32-cube.lib" "$out/opengl32.lib" /out:"$out/$name/cube.exe" "$out/$name/cube.obj" \
     > "$out/$name/cube.link.txt" 2>&1 || { echo "link failed: $name cube"; cat "$out/$name/cube.link.txt"; }
+  clang "${cflags[@]}" -o "$out/$name/maze.obj" "$here/c/maze.c"
+  lld-link "${lflags[@]/\/subsystem:console//subsystem:windows}" "${extra[@]}" "$out/kernel32-cube.lib" \
+    "$out/user32-cube.lib" "$out/gdi32-cube.lib" "$out/opengl32.lib" /out:"$out/$name/maze.exe" "$out/$name/maze.obj" \
+    > "$out/$name/maze.link.txt" 2>&1 || { echo "link failed: $name maze"; cat "$out/$name/maze.link.txt"; }
   for code in 0 255; do
     clang "${cflags[@]}" -DEXIT_CODE=$code -o "$out/$name/exit$code.obj" "$here/c/exit42.c"
     lld-link "${lflags[@]}" "${extra[@]}" /out:"$out/$name/exit$code.exe" "$out/$name/exit$code.obj" > /dev/null 2>&1 || true
