@@ -6,7 +6,7 @@ Every run's exit code was checked against the workload's checksum.
 
 | Project | What it is | Makes Windows programs from Rattle? | Tested here |
 |---|---|---|---|
-| **this repo** (`x86_64-windows-nocrt`) | Rattle fork whose compiler, on Linux, writes PE32+ with no C runtime: `--baseline`, `-Oz` and `-O3`, `.pdata` unwind data, Win64 FFI both ways (WinAPI, GUI, OpenGL, `WndProc` callbacks) | yes | B01–B04, speed, ports |
+| **this repo** (`x86_64-windows-nocrt`) | Rattle fork whose compiler, on Linux, writes PE32+ with no C runtime: `--baseline`, `-Oz` and `-O3`, `.pdata` unwind data, Win64 FFI both ways (WinAPI, GUI, OpenGL, `WndProc` callbacks) | yes | B01–B05, speed, ports |
 | [openrattleorg/rattle](https://github.com/openrattleorg/rattle) | Active community fork. Has a preview Windows target (`x86_64-windows`, issues #291/#294): `link_windows`, a std with threads, `extern "win64"` imports from a closed list of 90 functions (`kernel32`, `ws2_32`, `iphlpapi`, `bcryptprimitives`), a Lean/AnTT model of those Windows functions (`win-model`) | yes, built from source only (no download) | see below |
 | [olekspa/rattle-windows-compiler](https://github.com/olekspa/rattle-windows-compiler) | The compiler hosted on Windows (a byte-identical self-rebuild is reported), and a PE linker in Python (`port/bootstrap/pe_link`) | yes, through its Python linker | its linker, on upstream `-O3` objects |
 | [mohamedmastouri-hue/rattle-win](https://github.com/mohamedmastouri-hue/rattle-win) | A loader that runs Linux ELF programs on Windows | runs Linux binaries; no PE of the program | earlier: `bench/speed/SPEED_REPORT.md` |
@@ -67,6 +67,12 @@ C imports ... remain unsupported".
 
 ## openrattleorg
 
-Pending: its compiler has to be bootstrapped from its sources, then `link_windows` and its std built for
-`x86_64-windows`. Its closed import list has no `USER32`, `GDI32` or `OPENGL32`, so B03 and B04 cannot be built
-with it except through a DLL of one's own (`--image`).
+A community fork of Rattle with a preview `x86_64-windows` target (`compiler/backend/windows`, `link_windows`). From its sources and documentation, not yet measured here:
+
+- a fuller `std` for Windows than ours, threads included, and 416 of its 423 test programs passing by its own count;
+- `rattle build` only at `--baseline`; `-O3` through a separate `object` step; no size profile;
+- no unwind data, so debuggers and Windows' exception handling cannot walk its frames, as its documentation says;
+- a closed list of 90 imported functions (KERNEL32, WS2_32, IPHLPAPI, bcryptprimitives) with no `USER32`, `GDI32` or `OPENGL32`, so B03-B05 cannot be built with it except through a DLL of one's own (`--image`);
+- a model of 88 Windows functions for its proofs (`win-model`).
+
+Measuring it needs its own compiler bootstrapped from its sources, which is the next step of this comparison.
